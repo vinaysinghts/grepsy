@@ -9,6 +9,7 @@ import {
 import { accessStep, originPattern, tabOffer, type PendingOpen, type TabOffer } from '../core/currentTab';
 import { setupAutoOpen, setupAutoOpenWeb } from '../viewer/sources';
 import { setupTheme } from '../viewer/theme';
+import { STORE_REVIEWS_URL } from '../config';
 
 // First, so the popup paints in the right theme.
 setupTheme();
@@ -27,6 +28,7 @@ setupTheme();
  */
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const list = $<HTMLUListElement>('recent');
+$<HTMLAnchorElement>('rate-grepsy').href = STORE_REVIEWS_URL;
 const empty = $('recent-empty');
 
 function openViewer(path: string): void {

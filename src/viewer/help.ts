@@ -1,4 +1,4 @@
-import { REPO_URL } from '../config';
+import { REPO_URL, STORE_REVIEWS_URL } from '../config';
 
 function browserName(): string {
   const brands = (navigator as Navigator & { userAgentData?: { brands: { brand: string; version: string }[] } })
@@ -16,7 +16,7 @@ function version(): string {
 }
 
 /** Links for the help menu. Bug reports are prefilled with version and browser only, never log content. */
-export function helpLinks(): { knownIssues: string; reportBug: string; suggestFeature: string } {
+export function helpLinks(): { knownIssues: string; reportBug: string; suggestFeature: string; rate: string } {
   const bug = new URL(`${REPO_URL}/issues/new`);
   bug.searchParams.set('template', 'bug_report.yml');
   bug.searchParams.set('version', version());
@@ -25,6 +25,7 @@ export function helpLinks(): { knownIssues: string; reportBug: string; suggestFe
     knownIssues: `${REPO_URL}/issues?q=is%3Aissue+is%3Aopen`,
     reportBug: bug.toString(),
     suggestFeature: `${REPO_URL}/discussions/categories/ideas`,
+    rate: STORE_REVIEWS_URL,
   };
 }
 
@@ -36,6 +37,7 @@ export function setupHelpMenu(): void {
   (document.getElementById('known-issues') as HTMLAnchorElement).href = links.knownIssues;
   (document.getElementById('report-bug') as HTMLAnchorElement).href = links.reportBug;
   (document.getElementById('suggest-feature') as HTMLAnchorElement).href = links.suggestFeature;
+  (document.getElementById('rate-grepsy') as HTMLAnchorElement).href = links.rate;
 
   const setOpen = (open: boolean) => {
     menu.hidden = !open;
