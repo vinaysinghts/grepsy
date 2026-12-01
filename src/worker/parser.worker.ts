@@ -3,7 +3,7 @@ import { detectLevel } from '../core/level';
 import { LineStore } from '../core/lineStore';
 import { compileQuery } from '../core/query';
 import { isGzip, readLines } from '../core/readLines';
-import { HEAD_BYTES, TAIL_SCAN_BYTES, cursorAtEnd, readAppended, sameBytes, type TailCursor } from '../core/tail';
+import { HEAD_BYTES, cursorAtEnd, readAppended, sameBytes, type TailCursor } from '../core/tail';
 import { buildRows, buildView, firstRowFrom, gapRange, isGap, mergeRange } from '../core/view';
 import { visualLines, wrapStarts } from '../core/wrap';
 import type { Request, Response, Row, ViewQuery } from './protocol';
@@ -132,9 +132,7 @@ async function open(file: File, handle?: FileSystemFileHandle, reload = false): 
 // ---- Live tail ------------------------------------------------------------
 
 async function startTail(handle: FileSystemFileHandle, file: File): Promise<Tail> {
-  const from = Math.max(0, file.size - TAIL_SCAN_BYTES);
-  const end = new Uint8Array(await file.slice(from, file.size).arrayBuffer());
-  const cursor = cursorAtEnd(end, from);
+  const cursor = await cursorAtEnd(file);
   return {
     handle,
     cursor,

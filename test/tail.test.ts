@@ -1,21 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { cursorAtEnd, readAppended, sameBytes } from '../src/core/tail';
+import { TAIL_SCAN_BYTES, cursorAtEnd, readAppended, sameBytes } from '../src/core/tail';
 
 const bytes = (s: string) => new TextEncoder().encode(s);
 
 describe('cursorAtEnd', () => {
-  it('points just past the last line break', () => {
-    expect(cursorAtEnd(bytes('a\nb\n'), 0)).toEqual({ committed: 4, endsCR: false });
-    expect(cursorAtEnd(bytes('a\nbc'), 0)).toEqual({ committed: 2, endsCR: false });
-    expect(cursorAtEnd(bytes('a\r'), 10)).toEqual({ committed: 12, endsCR: true });
+  const blob = (s: string) => new Blob([s]);
+
+  it('points just past the last line break', async () => {
+    expect(await cursorAtEnd(blob('a\nb\n'))).toEqual({ committed: 4, endsCR: false });
+    expect(await cursorAtEnd(blob('a\nbc'))).toEqual({ committed: 2, endsCR: false });
+    expect(await cursorAtEnd(blob('ab\r'))).toEqual({ committed: 3, endsCR: true });
   });
 
-  it('treats a file with no line break as one unfinished line', () => {
-    expect(cursorAtEnd(bytes('abc'), 0)).toEqual({ committed: 0, endsCR: false });
+  it('treats a file with no line break as one unfinished line', async () => {
+    expect(await cursorAtEnd(blob('abc'))).toEqual({ committed: 0, endsCR: false });
+    expect(await cursorAtEnd(blob(''))).toEqual({ committed: 0, endsCR: false });
   });
 
-  it('gives up on a last line longer than the scan and calls it complete', () => {
-    expect(cursorAtEnd(bytes('abc'), 100)).toEqual({ committed: 103, endsCR: false });
+  it('finds the start of an unfinished line longer than one scan step', async () => {
+    const long = 'x'.repeat(TAIL_SCAN_BYTES * 2 + 10);
+    expect(await cursorAtEnd(blob(`first\n${long}`))).toEqual({ committed: 6, endsCR: false });
   });
 });
 

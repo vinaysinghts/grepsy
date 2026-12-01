@@ -9,7 +9,7 @@
 const LF = 0x0a;
 const CR = 0x0d;
 
-/** How far back from the end of a file to look for the last line break. */
+/** How many bytes to read at a time while looking back for the last line break. */
 export const TAIL_SCAN_BYTES = 64 * 1024;
 
 /** Bytes compared at the start of the file to notice it was replaced (log rotation). */
@@ -23,17 +23,21 @@ export interface TailCursor {
 }
 
 /**
- * Where the complete lines end in the last bytes of a file (`bytes` holds
- * the file from byte `offset` on). With no line break in the scanned bytes
- * the whole file is one unfinished line, unless the scan didn't reach the
- * start of the file: then the last line is taken as complete.
+ * Where the complete lines end in a file: just past its last line break,
+ * looking back from the end in TAIL_SCAN_BYTES steps, so an unfinished last
+ * line of any length is found. With no line break at all, the whole file is
+ * one unfinished line.
  */
-export function cursorAtEnd(bytes: Uint8Array, offset: number): TailCursor {
-  for (let i = bytes.length - 1; i >= 0; i--) {
-    const b = bytes[i]!;
-    if (b === LF || b === CR) return { committed: offset + i + 1, endsCR: b === CR };
+export async function cursorAtEnd(file: Blob): Promise<TailCursor> {
+  for (let end = file.size; end > 0; end -= TAIL_SCAN_BYTES) {
+    const from = Math.max(0, end - TAIL_SCAN_BYTES);
+    const bytes = new Uint8Array(await file.slice(from, end).arrayBuffer());
+    for (let i = bytes.length - 1; i >= 0; i--) {
+      const b = bytes[i]!;
+      if (b === LF || b === CR) return { committed: from + i + 1, endsCR: b === CR };
+    }
   }
-  return offset === 0 ? { committed: 0, endsCR: false } : { committed: offset + bytes.length, endsCR: false };
+  return { committed: 0, endsCR: false };
 }
 
 export interface Appended {
