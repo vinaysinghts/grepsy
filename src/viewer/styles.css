@@ -261,3 +261,12 @@ kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid var(--border-s
 .loading-bar { width: 220px; height: 3px; border-radius: 2px; background: var(--raised); overflow: hidden; }
 .loading-bar span { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.15s; }
 .loading-detail { margin: 0; font-size: 11px; min-height: 1em; }
+
+/* Live tail. The pill sits over the bottom of the log while you read above the end. */
+.body { position: relative; }
+.new-lines { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 4; padding: 4px 12px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--popover); color: var(--text-strong); font: inherit; font-size: 12px; box-shadow: 0 4px 12px var(--shadow); cursor: pointer; }
+.new-lines[hidden] { display: none; }
+.follow[aria-pressed='true'] { color: var(--accent); }
+.follow[aria-pressed='true']::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: currentColor; vertical-align: 1px; animation: follow-pulse 1.6s ease-in-out infinite; }
+@keyframes follow-pulse { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .follow[aria-pressed='true']::before { animation: none; } }

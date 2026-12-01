@@ -422,6 +422,57 @@ try {
   await page.waitForSelector('.rows:not(.wrap)');
   assert.equal(await page.getAttribute('#wrap-toggle', 'aria-pressed'), 'false');
 
+  // Live tail: a file from the input has no handle, so Follow is off and disabled.
+  assert.equal(await page.isDisabled('#follow-toggle'), true);
+  // A file from Chrome's picker can be followed. The picker can't be driven
+  // headless, so it hands back a real handle to a file in the origin's private
+  // file system, which the test then appends to like a running app would.
+  await page.goto(`chrome-extension://${id}/viewer.html`);
+  await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const handle = await root.getFileHandle('live.log', { create: true });
+    const w = await handle.createWritable();
+    await w.write(Array.from({ length: 200 }, (_, i) => `09:00:${String(i % 60).padStart(2, '0')} INFO start ${i}`).join('\n') + '\n');
+    await w.close();
+    window.showOpenFilePicker = async () => [handle];
+    window.__append = async (text) => {
+      const file = await handle.getFile();
+      const out = await handle.createWritable({ keepExistingData: true });
+      await out.seek(file.size);
+      await out.write(text);
+      await out.close();
+    };
+  });
+  await page.click('#drop');
+  await page.waitForSelector('#viewer:not([hidden]) .row .gutter');
+  assert.equal(await page.isDisabled('#follow-toggle'), false);
+  assert.equal(await page.getAttribute('#follow-toggle', 'aria-pressed'), 'false', 'Follow is off until you turn it on');
+  await page.locator('#log').focus();
+  await page.keyboard.press('Shift+F');
+  assert.equal(await page.getAttribute('#follow-toggle', 'aria-pressed'), 'true');
+  await page.waitForFunction(() => /following/.test(document.querySelector('#status').textContent));
+  // New lines arrive within a look or two and the view stays at the end.
+  await page.evaluate(() => window.__append('09:01:00 ERROR tail one\n09:01:01 INFO half'));
+  await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('202 rows'));
+  await page.waitForSelector('.row:has-text("tail one")');
+  assert.ok(await page.evaluate(() => { const l = document.querySelector('#log'); return l.scrollTop > 0 && l.scrollTop + l.clientHeight >= l.scrollHeight - 1; }), 'stays at the end');
+  assert.match(await page.textContent('#levels'), /Errors1/, 'a level seen for the first time gets its button');
+  // The unfinished line is completed in place, not added twice.
+  await page.evaluate(() => window.__append(' done\n'));
+  await page.waitForSelector('.row:has-text("09:01:01 INFO half done")');
+  assert.match(await page.textContent('#status'), /^202 rows/);
+  // Reading above the end: new lines wait behind a pill instead of moving the view.
+  await page.evaluate(() => (document.querySelector('#log').scrollTop = 0));
+  await page.evaluate(() => window.__append('09:01:02 INFO later\n'));
+  await page.waitForSelector('#new-lines:not([hidden])');
+  assert.equal(await page.textContent('#new-lines'), '↓ 1 new line');
+  assert.equal(await page.evaluate(() => document.querySelector('#log').scrollTop), 0);
+  await page.click('#new-lines');
+  await page.waitForSelector('.row:has-text("09:01:02 INFO later")');
+  assert.equal(await page.isHidden('#new-lines'), true);
+  await page.click('#follow-toggle');
+  assert.equal(await page.getAttribute('#follow-toggle', 'aria-pressed'), 'false');
+
   // Auto-open is on by default (this test browser already allows file access,
   // so no setup step shows; that path is unit tested). It can be turned off.
   popup = await openPopup();

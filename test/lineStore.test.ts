@@ -36,3 +36,18 @@ describe('LineStore', () => {
     expect(s.level(9999)).toBe(LEVEL_CODES.INFO);
   });
 });
+
+describe('LineStore.popLast', () => {
+  it('undoes the last append, counts and inherited level included', () => {
+    const s = new LineStore();
+    s.append(['09:00 ERROR boom', '    at f (a.js:1)']);
+    const counts = [...s.counts];
+    s.append(['09:01 INFO half']);
+    s.popLast();
+    expect(s.length).toBe(2);
+    expect([...s.counts]).toEqual(counts);
+    // A level-less line still inherits from the line above after a pop.
+    s.append(['    at g (b.js:2)']);
+    expect(s.level(2)).toBe(1);
+  });
+});

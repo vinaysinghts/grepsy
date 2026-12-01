@@ -19,23 +19,32 @@ export interface ViewInput {
 }
 
 export function buildView(v: ViewInput): Int32Array {
+  return Int32Array.from(buildRows(v, 0, false));
+}
+
+/**
+ * The rows for lines `from` up to the end. Matches up to `context` lines
+ * before `from` still count, so a live-tail append can rebuild only the end
+ * of the view. `inGap` says the row just before `from` is a gap, which the
+ * first hidden lines then continue instead of starting a second one.
+ */
+export function buildRows(v: ViewInput, from: number, inGap: boolean): number[] {
   const n = v.lineCount;
   const useMatches = v.filter && v.isMatch !== null;
   let near: Uint8Array | null = null;
   if (useMatches) {
-    near = new Uint8Array(n);
-    for (let i = 0; i < n; i++) {
+    near = new Uint8Array(Math.max(0, n - from));
+    for (let i = Math.max(0, from - v.context); i < n; i++) {
       if (v.levelOn(i) && v.isMatch!(i)) {
-        const from = Math.max(0, i - v.context);
-        const to = Math.min(n - 1, i + v.context);
-        for (let j = from; j <= to; j++) near[j] = 1;
+        const a = Math.max(from, i - v.context);
+        const b = Math.min(n - 1, i + v.context);
+        for (let j = a; j <= b; j++) near[j - from] = 1;
       }
     }
   }
   const rows: number[] = [];
-  let inGap = false;
-  for (let i = 0; i < n; i++) {
-    const visible = v.forced(i) || (v.levelOn(i) && (near === null || near[i] === 1));
+  for (let i = from; i < n; i++) {
+    const visible = v.forced(i) || (v.levelOn(i) && (near === null || near[i - from] === 1));
     if (visible) {
       rows.push(i);
       inGap = false;
@@ -44,7 +53,20 @@ export function buildView(v: ViewInput): Int32Array {
       inGap = true;
     }
   }
-  return Int32Array.from(rows);
+  return rows;
+}
+
+/** Index of the first row at or after line `line` (rows are in line order). */
+export function firstRowFrom(rows: Int32Array, line: number): number {
+  let lo = 0;
+  let hi = rows.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const v = rows[mid]!;
+    if ((v < 0 ? -v - 1 : v) < line) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 export function isGap(row: number): boolean {

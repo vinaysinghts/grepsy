@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildView, gapRange, mergeRange, type ViewInput } from '../src/core/view';
+import { buildRows, buildView, firstRowFrom, gapRange, mergeRange, type ViewInput } from '../src/core/view';
 
 const base: ViewInput = {
   lineCount: 10,
@@ -71,5 +71,38 @@ describe('mergeRange', () => {
   });
   it('ignores an empty range', () => {
     expect(mergeRange([[1, 2]], [5, 5])).toEqual([[1, 2]]);
+  });
+});
+
+describe('buildRows (live tail)', () => {
+  // Rebuilding only the end of the view must give the same rows as building it all.
+  const cases: Array<[string, Partial<ViewInput>]> = [
+    ['no search', {}],
+    ['filter with context', { isMatch: matchAt(1, 7, 12), filter: true, context: 2 }],
+    ['filter without context', { isMatch: matchAt(4, 13), filter: true }],
+    ['levels off', { levelOn: (i) => i % 3 !== 0 }],
+    ['bookmarks in a gap', { isMatch: matchAt(2), filter: true, forced: (i) => i === 9 }],
+  ];
+  for (const [name, opts] of cases) {
+    it(`matches a full rebuild: ${name}`, () => {
+      const old = buildView({ ...base, ...opts, lineCount: 10 });
+      const full = [...buildView({ ...base, ...opts, lineCount: 15 })];
+      const from = Math.max(0, 10 - (opts.context ?? 0));
+      const cut = firstRowFrom(old, from);
+      const inGap = cut > 0 && old[cut - 1]! < 0;
+      const rebuilt = [...old.subarray(0, cut), ...buildRows({ ...base, ...opts, lineCount: 15 }, from, inGap)];
+      expect(rebuilt).toEqual(full);
+    });
+  }
+});
+
+describe('firstRowFrom', () => {
+  it('finds the first row at or after a line, gaps included', () => {
+    const rows = Int32Array.from([0, -2, 5, 6, -8]);
+    expect(firstRowFrom(rows, 0)).toBe(0);
+    expect(firstRowFrom(rows, 1)).toBe(1);
+    expect(firstRowFrom(rows, 3)).toBe(2);
+    expect(firstRowFrom(rows, 7)).toBe(4);
+    expect(firstRowFrom(rows, 20)).toBe(5);
   });
 });

@@ -41,6 +41,21 @@ export class LineStore {
     }
   }
 
+  /**
+   * Removes the last line again. Live tail uses it for a line that was still
+   * being written: it is shown as it stands, then replaced once it is complete.
+   */
+  popLast(): void {
+    if (this.length === 0) return;
+    const i = --this.length;
+    this.counts[this.levels[i]!]!--;
+    const block = this.blocks[this.blocks.length - 1]!;
+    block.pop();
+    if (block.length === 0) this.blocks.pop();
+    this.levels[i] = 0;
+    this.lastLevel = i > 0 ? this.levels[i - 1]! : 0;
+  }
+
   text(i: number): string {
     return this.blocks[Math.floor(i / BLOCK)]![i % BLOCK]!;
   }
