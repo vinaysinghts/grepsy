@@ -149,6 +149,7 @@ try {
   assert.equal(bugUrl.searchParams.get('template'), 'bug_report.yml');
   assert.equal(bugUrl.searchParams.get('version'), version);
   assert.ok(bugUrl.searchParams.get('browser'));
+  assert.match(await page.getAttribute('#rate-grepsy', 'href'), /^https:\/\/chromewebstore\.google\.com\/detail\/grepsy\/[a-z]{32}\/reviews$/);
   await page.keyboard.press('Escape');
   assert.equal(await page.isHidden('#help-menu'), true);
   await page.locator('#log').focus();
