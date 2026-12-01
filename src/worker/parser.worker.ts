@@ -38,6 +38,8 @@ interface Tail {
   modified: number;
   /** The file's first bytes, to notice it was replaced by a new file (rotation). */
   head: Uint8Array;
+  /** The bytes just before `cursor.committed`: a replacement that starts the same still differs here. */
+  edge: Uint8Array;
 }
 let tail: Tail | null = null;
 let following = false;
@@ -93,11 +95,17 @@ async function open(file: File, handle?: FileSystemFileHandle, reload = false): 
       break;
     } catch (err) {
       if (generation !== loadGeneration) return;
+      let failure = err;
       if (handle && attempt < READ_ATTEMPTS && isChangedWhileReading(err)) {
-        file = await handle.getFile();
-        continue;
+        try {
+          file = await handle.getFile();
+          continue;
+        } catch (again) {
+          // Gone or unreadable now: report that instead of hanging on the loading screen.
+          failure = again;
+        }
       }
-      post({ type: 'failed', message: `Couldn't read ${file.name}: ${(err as Error).message}` });
+      post({ type: 'failed', message: `Couldn't read ${file.name}: ${(failure as Error).message}` });
       return;
     }
   }
@@ -140,7 +148,15 @@ async function startTail(handle: FileSystemFileHandle, file: File): Promise<Tail
     size: file.size,
     modified: file.lastModified,
     head: new Uint8Array(await file.slice(0, HEAD_BYTES).arrayBuffer()),
+    edge: await edgeBytes(file, cursor.committed),
   };
+}
+
+function edgeBytes(file: Blob, committed: number): Promise<Uint8Array> {
+  return file
+    .slice(Math.max(0, committed - HEAD_BYTES), committed)
+    .arrayBuffer()
+    .then((b) => new Uint8Array(b));
 }
 
 function setFollow(on: boolean): void {
@@ -181,7 +197,11 @@ async function poll(): Promise<void> {
     try {
       head = new Uint8Array(await file.slice(0, HEAD_BYTES).arrayBuffer());
       const n = Math.min(head.length, t.head.length);
-      if (file.size < t.cursor.committed || !sameBytes(head.subarray(0, n), t.head.subarray(0, n))) {
+      if (
+        file.size < t.cursor.committed ||
+        !sameBytes(head.subarray(0, n), t.head.subarray(0, n)) ||
+        !sameBytes(await edgeBytes(file, t.cursor.committed), t.edge)
+      ) {
         // Truncated, or rotated to a new file under the same name: start over.
         await open(file, t.handle, true);
         return;
@@ -197,6 +217,14 @@ async function poll(): Promise<void> {
     t.size = file.size;
     t.modified = file.lastModified;
     t.head = head;
+    if (got.cursor.committed !== t.cursor.committed) {
+      // The new edge is already in hand: the last bytes read, plus earlier edge bytes if few were read.
+      const end = got.cursor.committed - t.cursor.committed;
+      const joined = new Uint8Array(t.edge.length + end);
+      joined.set(t.edge);
+      joined.set(bytes.subarray(0, end), t.edge.length);
+      t.edge = joined.slice(Math.max(0, joined.length - HEAD_BYTES));
+    }
     t.cursor = got.cursor;
     const replace = t.partial;
     t.partial = got.partial !== '';

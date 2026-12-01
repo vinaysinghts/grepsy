@@ -147,6 +147,41 @@ describe('parser worker', () => {
       expect(posted.filter((m) => m.type === 'loaded').at(-1)).toMatchObject({ lines: 1, reload: true, followable: true });
     });
 
+    it('reads a replaced file again even when its first kilobyte is the same', async () => {
+      const { posted, send } = await loadWorker();
+      const banner = `# ${'='.repeat(1100)}\n`;
+      const disk = growingFile(`${banner}09:00 INFO old one\n`);
+      send({ type: 'open', file: disk.file(), handle: disk.handle });
+      await until(() => posted.some((m) => m.type === 'loaded'));
+      disk.write(`${banner}09:05 INFO new one\n09:06 INFO new two\n`);
+      send({ type: 'follow', on: true });
+      await until(() => posted.filter((m) => m.type === 'loaded').length === 2 || posted.some((m) => m.type === 'appended'));
+      send({ type: 'follow', on: false });
+      expect(posted.some((m) => m.type === 'appended')).toBe(false);
+      expect(posted.filter((m) => m.type === 'loaded').at(-1)).toMatchObject({ lines: 3, reload: true });
+    });
+
+    it('reports a file that changed while loading and then disappeared', async () => {
+      const { posted, send } = await loadWorker();
+      const changed = new DOMException('changed', 'NotReadableError');
+      const file = {
+        name: 'app.log',
+        size: 10,
+        lastModified: 1,
+        slice: () => new Blob(['ab']),
+        stream: () => new ReadableStream({ pull: (c) => c.error(changed) }),
+      } as unknown as File;
+      const handle = {
+        kind: 'file',
+        getFile: async () => {
+          throw new DOMException('gone', 'NotFoundError');
+        },
+      } as unknown as FileSystemFileHandle;
+      send({ type: 'open', file, handle });
+      await until(() => posted.some((m) => m.type === 'failed'));
+      expect(posted.find((m) => m.type === 'failed')).toMatchObject({ message: expect.stringContaining('app.log') });
+    });
+
     it('stops following when the file is deleted', async () => {
       const { posted, send } = await loadWorker();
       const disk = growingFile('09:00 INFO one\n');
