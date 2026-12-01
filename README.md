@@ -2,16 +2,21 @@
 
 Open huge log files in your browser, then filter, highlight and jump between errors. Files never leave your computer, and the extension asks for no access to your sites or tabs unless you turn on a feature that needs it.
 
-> **Status:** early rebuild. The previous extension, LogLens, lives in [`legacy/`](legacy/) for reference while features are ported.
+[![Available in the Chrome Web Store](https://img.shields.io/chrome-web-store/v/fgabdkabgfoihaegiiijponhdddglgbo?label=Chrome%20Web%20Store&logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/grepsy/fgabdkabgfoihaegiiijponhdddglgbo?utm_source=github)
+[![Users](https://img.shields.io/chrome-web-store/users/fgabdkabgfoihaegiiijponhdddglgbo?label=users)](https://chromewebstore.google.com/detail/grepsy/fgabdkabgfoihaegiiijponhdddglgbo?utm_source=github)
+[![Rating](https://img.shields.io/chrome-web-store/rating/fgabdkabgfoihaegiiijponhdddglgbo)](https://chromewebstore.google.com/detail/grepsy/fgabdkabgfoihaegiiijponhdddglgbo/reviews?utm_source=github)
 
-## Develop
+**[Add Grepsy to Chrome](https://chromewebstore.google.com/detail/grepsy/fgabdkabgfoihaegiiijponhdddglgbo?utm_source=github)**. Free and open source. Works in Chrome, Edge, Brave, Vivaldi and Opera.
 
-```sh
-npm install
-npm run dev      # rebuild into dist/ on every change
-npm run check    # lint, typecheck, tests and production build
-npm run e2e      # load dist/ in Chromium and click through the viewer
-```
+![Grepsy filtering a log to "timeout" with context lines, jumping between errors, and pretty-printing JSON from a log line](store/demo.gif)
+
+- Opens a 1 million line, 76 MB log in under a second
+- Search as you type, filter to matching lines with context, hide or show log levels
+- Press `N` to jump to the next error; stack traces stay with their error
+- Live tail: follow a file as it grows, like `tail -f`
+- Pretty-print JSON, XML and Python dicts found inside log lines
+- Quick filters, highlight rules, bookmarks, word wrap, light and dark themes
+- Opens `.log`, `.txt`, `.jsonl` and `.gz` files, pasted text, or a URL
 
 ## Using it
 
@@ -30,7 +35,16 @@ npm run e2e      # load dist/ in Chromium and click through the viewer
 - **Help and feedback:** the **?** menu has keyboard shortcuts, known issues, and links to report a bug or suggest a feature. See [docs/issue-workflow.md](docs/issue-workflow.md).
 - **Jump:** `Enter` / `Shift+Enter` for the next or previous match, `N` / `Shift+N` for the next or previous error, `/` or `Ctrl+F` to search.
 
-To load it in your browser, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose the `dist/` folder. The same steps work in Edge, Brave, Vivaldi and Opera.
+## Develop
+
+```sh
+npm install
+npm run dev      # rebuild into dist/ on every change
+npm run check    # lint, typecheck, tests and production build
+npm run e2e      # load dist/ in Chromium and click through the viewer
+```
+
+To run your build, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose the `dist/` folder. The same steps work in Edge, Brave, Vivaldi and Opera.
 
 ## Layout
 
@@ -54,7 +68,7 @@ To load it in your browser, open `chrome://extensions`, turn on **Developer mode
 3. The [release workflow](.github/workflows/release.yml) checks that the tag matches the version (and, when run by hand, that the tag doesn't exist yet), runs every test, builds `grepsy-<version>.zip` and attaches it to a GitHub release with generated notes.
 4. If the `CWS_*` secrets are set, it also uploads the zip to the Chrome Web Store as a draft. Submitting for review stays a manual step in the developer dashboard. Edge Add-ons takes the same zip, uploaded by hand.
 
-`npm run package` builds the zip locally. `npm run store:screenshots` regenerates the icons, promo tile and store screenshots. Listing copy is in [docs/store-listing.md](docs/store-listing.md) and the privacy policy in [docs/privacy.md](docs/privacy.md).
+`npm run package` builds the zip locally. `npm run store:screenshots` regenerates the icons, promo tile and store screenshots, and `npm run demo:gif` re-records `store/demo.gif` (needs ffmpeg). Listing copy is in [docs/store-listing.md](docs/store-listing.md) and the privacy policy in [docs/privacy.md](docs/privacy.md).
 
 ## Renaming
 
