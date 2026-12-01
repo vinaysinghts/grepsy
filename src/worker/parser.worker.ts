@@ -2,8 +2,9 @@
 import { detectLevel } from '../core/level';
 import { LineStore } from '../core/lineStore';
 import { compileQuery } from '../core/query';
-import { readLines } from '../core/readLines';
-import { buildView, gapRange, isGap, mergeRange } from '../core/view';
+import { isGzip, readLines } from '../core/readLines';
+import { HEAD_BYTES, TAIL_SCAN_BYTES, cursorAtEnd, readAppended, sameBytes, type TailCursor } from '../core/tail';
+import { buildRows, buildView, firstRowFrom, gapRange, isGap, mergeRange } from '../core/view';
 import { visualLines, wrapStarts } from '../core/wrap';
 import type { Request, Response, Row, ViewQuery } from './protocol';
 
@@ -20,23 +21,48 @@ const bookmarks = new Set<number>();
 let expanded = new Uint8Array(0);
 /** The gaps the user opened, as [start, end) line ranges, so each can be closed again. */
 let opened: Array<[number, number]> = [];
+/** Which lines match the search (one byte per line), kept so live tail tests only new lines. */
+let mask: Uint8Array | null = null;
+let levelsOn = new Uint8Array(8);
+let matches = 0;
+/** The view id the rows belong to. */
+let viewId = 0;
+
+/** A followed file: where its complete lines end, and how it looked last time. */
+interface Tail {
+  handle: FileSystemFileHandle;
+  cursor: TailCursor;
+  /** The store's last line is still being written and will be replaced. */
+  partial: boolean;
+  size: number;
+  modified: number;
+  /** The file's first bytes, to notice it was replaced by a new file (rotation). */
+  head: Uint8Array;
+}
+let tail: Tail | null = null;
+let following = false;
+let pollTimer: ReturnType<typeof setTimeout> | undefined;
+let polling = false;
+const POLL_MS = 1000;
 
 function post(msg: Response): void {
   self.postMessage(msg);
 }
 
 let loadGeneration = 0;
+const READ_ATTEMPTS = 5;
 
-async function open(file: File): Promise<void> {
-  // A newer open (another file picked or dropped mid-load) supersedes this
-  // one: each load fills its own store and only the latest one is published.
-  const generation = ++loadGeneration;
-  const started = performance.now();
+/** The error Chrome gives when a file changed on disk after it was picked. */
+function isChangedWhileReading(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'NotReadableError';
+}
+
+async function readAll(file: File, generation: number): Promise<LineStore> {
   const next = new LineStore();
   let bytes = 0;
   let lastReport = 0;
   for await (const batch of readLines(file)) {
-    if (generation !== loadGeneration) return;
+    if (generation !== loadGeneration) return next;
     next.append(batch);
     for (const l of batch) bytes += l.length + 1;
     const now = performance.now();
@@ -45,43 +71,236 @@ async function open(file: File): Promise<void> {
       post({ type: 'progress', lines: next.length, bytes, totalBytes: file.size });
     }
   }
+  return next;
+}
+
+async function open(file: File, handle?: FileSystemFileHandle, reload = false): Promise<void> {
+  // A newer open (another file picked or dropped mid-load) supersedes this
+  // one: each load fills its own store and only the latest one is published.
+  const generation = ++loadGeneration;
+  if (!reload) {
+    tail = null;
+    setFollow(false);
+  }
+  const started = performance.now();
+  let next: LineStore;
+  // Chrome refuses to read a File once the file on disk changed after it was
+  // taken, which happens all the time with a log that is being written. With
+  // a handle, take a fresh copy and start over a few times before giving up.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      next = await readAll(file, generation);
+      break;
+    } catch (err) {
+      if (generation !== loadGeneration) return;
+      if (handle && attempt < READ_ATTEMPTS && isChangedWhileReading(err)) {
+        file = await handle.getFile();
+        continue;
+      }
+      post({ type: 'failed', message: `Couldn't read ${file.name}: ${(err as Error).message}` });
+      return;
+    }
+  }
+  if (generation !== loadGeneration) return;
+  let followed: Tail | null = null;
+  try {
+    followed = handle && !(await isGzip(file)) ? await startTail(handle, file) : null;
+  } catch {
+    // Changed again in the meantime: open it, just without live tail.
+  }
   if (generation !== loadGeneration) return;
   store = next;
+  tail = followed;
+  // The page sends a fresh query for the new lines.
+  query = null;
+  viewId = -1;
   bookmarks.clear();
   expanded = new Uint8Array(store.length);
   opened = [];
   rows = new Int32Array(0);
-  post({ type: 'loaded', lines: store.length, counts: [...store.counts], ms: Math.round(performance.now() - started) });
+  mask = null;
+  post({
+    type: 'loaded',
+    lines: store.length,
+    counts: [...store.counts],
+    ms: Math.round(performance.now() - started),
+    followable: tail !== null,
+    reload,
+  });
+}
+
+// ---- Live tail ------------------------------------------------------------
+
+async function startTail(handle: FileSystemFileHandle, file: File): Promise<Tail> {
+  const from = Math.max(0, file.size - TAIL_SCAN_BYTES);
+  const end = new Uint8Array(await file.slice(from, file.size).arrayBuffer());
+  const cursor = cursorAtEnd(end, from);
+  return {
+    handle,
+    cursor,
+    partial: cursor.committed < file.size,
+    size: file.size,
+    modified: file.lastModified,
+    head: new Uint8Array(await file.slice(0, HEAD_BYTES).arrayBuffer()),
+  };
+}
+
+function setFollow(on: boolean): void {
+  following = on;
+  clearTimeout(pollTimer);
+  pollTimer = undefined;
+  if (on) void tick();
+}
+
+async function tick(): Promise<void> {
+  try {
+    await poll();
+  } catch (err) {
+    setFollow(false);
+    post({ type: 'follow-stopped', reason: `Can't read the file any more (${(err as Error).message}).` });
+  }
+  if (following) pollTimer = setTimeout(() => void tick(), POLL_MS);
+}
+
+/** One look at the followed file: read what it gained, or reload it if it shrank or was replaced. */
+async function poll(): Promise<void> {
+  const t = tail;
+  if (!t || polling) return;
+  polling = true;
+  try {
+    let file: File;
+    try {
+      file = await t.handle.getFile();
+    } catch (err) {
+      setFollow(false);
+      const gone = err instanceof DOMException && err.name === 'NotFoundError';
+      post({ type: 'follow-stopped', reason: gone ? 'The file was moved or deleted.' : `Can't read the file any more (${(err as Error).message}).` });
+      return;
+    }
+    if (tail !== t || (file.size === t.size && file.lastModified === t.modified)) return;
+    let head: Uint8Array;
+    let bytes: Uint8Array;
+    try {
+      head = new Uint8Array(await file.slice(0, HEAD_BYTES).arrayBuffer());
+      const n = Math.min(head.length, t.head.length);
+      if (file.size < t.cursor.committed || !sameBytes(head.subarray(0, n), t.head.subarray(0, n))) {
+        // Truncated, or rotated to a new file under the same name: start over.
+        await open(file, t.handle, true);
+        return;
+      }
+      bytes = new Uint8Array(await file.slice(t.cursor.committed, file.size).arrayBuffer());
+    } catch (err) {
+      // Written to again while we read: the next look gets a fresh copy.
+      if (isChangedWhileReading(err)) return;
+      throw err;
+    }
+    if (tail !== t) return;
+    const got = readAppended(bytes, t.cursor);
+    t.size = file.size;
+    t.modified = file.lastModified;
+    t.head = head;
+    t.cursor = got.cursor;
+    const replace = t.partial;
+    t.partial = got.partial !== '';
+    appendLines(got.lines, got.partial, replace);
+  } finally {
+    polling = false;
+  }
+}
+
+const levelOn = (i: number) => levelsOn[store.level(i)] === 1;
+
+/**
+ * Adds lines from the followed file and extends the view to cover them,
+ * testing only the new lines. `replaceLast` drops the previous unfinished
+ * last line first: it comes back complete in `lines` or as `partial`.
+ */
+function appendLines(lines: string[], partial: string, replaceLast: boolean): void {
+  const before = store.length;
+  if (replaceLast && store.length > 0) {
+    const last = store.length - 1;
+    if (mask && mask[last] === 1) {
+      if (levelOn(last)) matches--;
+      mask[last] = 0;
+    }
+    store.popLast();
+  }
+  const first = store.length;
+  store.append(lines);
+  if (partial) store.append([partial]);
+  if (store.length === before && !replaceLast) return;
+
+  if (expanded.length < store.length) {
+    const grown = new Uint8Array(Math.max(store.length, expanded.length * 2));
+    grown.set(expanded);
+    expanded = grown;
+  }
+  let firstRow = rows.length;
+  if (query) {
+    if (mask) {
+      if (mask.length < store.length) {
+        const grown = new Uint8Array(Math.max(store.length, mask.length * 2));
+        grown.set(mask);
+        mask = grown;
+      }
+      for (let i = first; i < store.length; i++) {
+        mask[i] = matcher!.test(store.text(i)) ? 1 : 0;
+        if (mask[i] === 1 && levelOn(i)) matches++;
+      }
+    }
+    // A new match can show up to `context` lines above it, so redo the view from there.
+    const from = Math.max(0, first - query.context);
+    firstRow = firstRowFrom(rows, from);
+    const m = mask;
+    const tailRows = buildRows(viewInput(m), from, firstRow > 0 && isGap(rows[firstRow - 1]!));
+    const next = new Int32Array(firstRow + tailRows.length);
+    next.set(rows.subarray(0, firstRow));
+    next.set(tailRows, firstRow);
+    rows = next;
+  }
+  post({
+    type: 'appended',
+    id: viewId,
+    lines: store.length,
+    added: store.length - before,
+    counts: [...store.counts],
+    firstRow,
+    rowCount: rows.length,
+    matches,
+  });
+}
+
+function viewInput(m: Uint8Array | null) {
+  return {
+    lineCount: store.length,
+    levelOn,
+    isMatch: m ? (i: number) => m[i] === 1 : null,
+    filter: query!.filter,
+    context: query!.context,
+    forced: (i: number) => bookmarks.has(i) || expanded[i] === 1,
+  };
 }
 
 function rebuild(id: number): void {
   if (!query) return;
+  viewId = id;
   const q = compileQuery(query);
   matcher = q.kind === 'ok' ? q.test : null;
-  const on = new Uint8Array(8);
-  for (const code of query.levels) on[code] = 1;
-  const levelOn = (i: number) => on[store.level(i)] === 1;
+  levelsOn = new Uint8Array(8);
+  for (const code of query.levels) levelsOn[code] = 1;
   // Test every line once; the view and the match count both read this mask.
-  let matches = 0;
-  let isMatch: ((i: number) => boolean) | null = null;
+  matches = 0;
+  mask = null;
   if (matcher) {
-    const mask = new Uint8Array(store.length);
+    mask = new Uint8Array(store.length);
     for (let i = 0; i < store.length; i++) {
       if (matcher.test(store.text(i))) {
         mask[i] = 1;
         if (levelOn(i)) matches++;
       }
     }
-    isMatch = (i) => mask[i] === 1;
   }
-  rows = buildView({
-    lineCount: store.length,
-    levelOn,
-    isMatch,
-    filter: query.filter,
-    context: query.context,
-    forced: (i) => bookmarks.has(i) || expanded[i] === 1,
-  });
+  rows = buildView(viewInput(mask));
   post({
     type: 'view',
     id,
@@ -174,7 +393,10 @@ self.onmessage = (e: MessageEvent<Request>) => {
   const m = e.data;
   switch (m.type) {
     case 'open':
-      void open(m.file);
+      void open(m.file, m.handle);
+      break;
+    case 'follow':
+      setFollow(m.on && tail !== null);
       break;
     case 'view':
       query = m.query;

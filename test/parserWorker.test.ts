@@ -80,4 +80,89 @@ describe('parser worker', () => {
     }
     expect(rowsFound).toEqual([1, 4, 1]);
   });
+
+  describe('live tail', () => {
+    /** A file on disk that the test can grow, cut or delete, behind a handle like the file picker's. */
+    function growingFile(initial: string) {
+      let text = initial;
+      let modified = 1;
+      let gone = false;
+      const handle = {
+        kind: 'file',
+        name: 'app.log',
+        getFile: async () => {
+          if (gone) throw new DOMException('gone', 'NotFoundError');
+          return new File([text], 'app.log', { lastModified: modified });
+        },
+      } as unknown as FileSystemFileHandle;
+      return {
+        handle,
+        write: (next: string) => {
+          text = next;
+          modified++;
+        },
+        append: (more: string) => {
+          text += more;
+          modified++;
+        },
+        remove: () => (gone = true),
+        file: () => new File([text], 'app.log', { lastModified: modified }),
+      };
+    }
+    const errorsOnly = { text: 'ERROR', caseSensitive: false, regex: false, filter: true, context: 0, levels: [0, 1, 2, 3, 4, 5] };
+    const lineTexts = (posted: Response[]) => {
+      const rows = posted.filter((m) => m.type === 'rows').at(-1);
+      return rows && rows.type === 'rows' ? rows.rows.map((r) => (r.kind === 'line' ? r.text : `[gap ${r.start}-${r.end}]`)) : [];
+    };
+
+    it('adds new lines, finishes the unfinished last line and filters only what is new', async () => {
+      const { posted, send } = await loadWorker();
+      const disk = growingFile('09:00 INFO one\n09:01 ERROR two\n09:02 ERROR thr');
+      send({ type: 'open', file: disk.file(), handle: disk.handle });
+      await until(() => posted.some((m) => m.type === 'loaded'));
+      expect(posted.find((m) => m.type === 'loaded')).toMatchObject({ lines: 3, followable: true });
+      send({ type: 'view', id: 1, query: errorsOnly });
+      expect(posted.at(-1)).toMatchObject({ type: 'view', rowCount: 3, matches: 2 });
+
+      disk.append('ee\n09:03 INFO four\n09:04 ERROR five\n');
+      send({ type: 'follow', on: true });
+      await until(() => posted.some((m) => m.type === 'appended'));
+      send({ type: 'follow', on: false });
+
+      const appended = posted.find((m) => m.type === 'appended');
+      expect(appended).toMatchObject({ id: 1, lines: 5, added: 2, matches: 3, rowCount: 5 });
+      send({ type: 'rows', id: 1, start: 0, count: 10 });
+      expect(lineTexts(posted)).toEqual(['[gap 0-1]', '09:01 ERROR two', '09:02 ERROR three', '[gap 3-4]', '09:04 ERROR five']);
+    });
+
+    it('reads the file again from the start when it is truncated', async () => {
+      const { posted, send } = await loadWorker();
+      const disk = growingFile('09:00 INFO one\n09:01 INFO two\n');
+      send({ type: 'open', file: disk.file(), handle: disk.handle });
+      await until(() => posted.some((m) => m.type === 'loaded'));
+      disk.write('09:05 ERROR fresh\n');
+      send({ type: 'follow', on: true });
+      await until(() => posted.filter((m) => m.type === 'loaded').length === 2);
+      send({ type: 'follow', on: false });
+      expect(posted.filter((m) => m.type === 'loaded').at(-1)).toMatchObject({ lines: 1, reload: true, followable: true });
+    });
+
+    it('stops following when the file is deleted', async () => {
+      const { posted, send } = await loadWorker();
+      const disk = growingFile('09:00 INFO one\n');
+      send({ type: 'open', file: disk.file(), handle: disk.handle });
+      await until(() => posted.some((m) => m.type === 'loaded'));
+      disk.remove();
+      send({ type: 'follow', on: true });
+      await until(() => posted.some((m) => m.type === 'follow-stopped'));
+      expect(posted.find((m) => m.type === 'follow-stopped')).toMatchObject({ reason: 'The file was moved or deleted.' });
+    });
+
+    it('offers no live tail without a handle', async () => {
+      const { posted, send } = await loadWorker();
+      send({ type: 'open', file: new File(['a\n'], 'pasted.log') });
+      await until(() => posted.some((m) => m.type === 'loaded'));
+      expect(posted.find((m) => m.type === 'loaded')).toMatchObject({ followable: false });
+    });
+  });
 });

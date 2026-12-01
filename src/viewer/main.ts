@@ -65,6 +65,14 @@ const state = {
   /** Row to bring back to the top once a new wrap layout arrives (keeps your place on toggle). */
   anchorRow: -1,
   highlight: null as RegExp | null,
+  /** Live tail: the file can be followed (it came with a handle), the user turned Follow on, the view sticks to the end. */
+  followable: false,
+  follow: false,
+  pinned: false,
+  /** Lines that arrived while you were reading above the end. */
+  unseen: 0,
+  /** A note for the status bar, e.g. why Follow stopped. */
+  note: '',
   query: { text: '', caseSensitive: false, regex: false, filter: true, context: 0, levels: [] } as ViewQuery,
 };
 
@@ -86,13 +94,16 @@ function showStart(): void {
   startScreen.hidden = false;
 }
 
-function open(file: File): void {
+function open(file: File, handle?: FileSystemFileHandle): void {
+  setFollow(false);
+  state.followable = false;
+  state.note = '';
   progress.textContent = `Reading ${file.name}…`;
   showLoading(`Opening ${file.name}`);
   fileName.textContent = file.name;
   fileName.title = file.name;
   document.title = `${file.name} · Grepsy`;
-  send({ type: 'open', file });
+  send({ type: 'open', file, handle });
 }
 
 // Pasting: a button that reveals a text box, or Ctrl+V anywhere on the start screen.
@@ -116,6 +127,26 @@ document.addEventListener('paste', (e) => {
   }
 });
 
+// Chrome's file picker hands back a handle as well as the file, and only a
+// handle can be read again later, which live tail needs. The plain input
+// stays as the fallback (and is what the e2e test fills in).
+drop.addEventListener('click', (e) => {
+  if (!window.showOpenFilePicker) return;
+  e.preventDefault();
+  window
+    .showOpenFilePicker({
+      id: 'grepsy-open',
+      types: [{ description: 'Logs', accept: { 'text/plain': ['.log', '.txt', '.json', '.jsonl', '.out', '.err'], 'application/gzip': ['.gz'] } }],
+    })
+    .then(async ([handle]) => {
+      if (handle) open(await handle.getFile(), handle);
+    })
+    .catch((err: Error) => {
+      if (err.name === 'AbortError') return;
+      progress.classList.add('error');
+      progress.textContent = `Couldn't open the file: ${err.message}`;
+    });
+});
 fileInput.addEventListener('change', () => {
   const f = fileInput.files?.[0];
   if (f) open(f);
@@ -129,7 +160,12 @@ document.addEventListener('drop', (e) => {
   e.preventDefault();
   drop.classList.remove('over');
   const f = e.dataTransfer?.files[0];
-  if (f) open(f);
+  if (!f) return;
+  // Ask for the handle now: the drop data is gone once this event returns.
+  const item = e.dataTransfer?.items[0];
+  const handle = item?.kind === 'file' && item.getAsFileSystemHandle ? item.getAsFileSystemHandle().catch(() => null) : null;
+  if (!handle) return open(f);
+  void handle.then((h) => open(f, h?.kind === 'file' ? (h as FileSystemFileHandle) : undefined));
 });
 $('home').addEventListener('click', () => {
   location.href = 'viewer.html';
@@ -214,7 +250,16 @@ worker.onmessage = (e: MessageEvent<Response>) => {
     case 'loaded':
       state.lines = m.lines;
       state.loadMs = m.ms;
+      if (m.reload) {
+        // The followed file was truncated or replaced: keep the level choice.
+        buildLevelButtons(m.counts, true);
+        state.note = 'File was reset, read again from the start';
+        state.unseen = 0;
+        requestView();
+        break;
+      }
       buildLevelButtons(m.counts);
+      setFollowable(m.followable);
       startScreen.hidden = true;
       loading.hidden = true;
       viewer.hidden = false;
@@ -232,10 +277,39 @@ worker.onmessage = (e: MessageEvent<Response>) => {
       matchCount.textContent = state.query.text && !m.error ? `${m.matches.toLocaleString()} ${m.matches === 1 ? "match" : "matches"}` : '';
       bookmarkStatus.textContent = m.bookmarks ? `${m.bookmarks} bookmarked` : '';
       $('bookmark-nav').hidden = m.bookmarks === 0;
-      status.textContent =
-        `${m.rowCount.toLocaleString()} rows · ${state.lines.toLocaleString()} lines · read in ${state.loadMs.toLocaleString()} ms`;
+      drawStatus();
       if (state.wrap) requestWrap(true);
       render();
+      break;
+    case 'appended': {
+      state.lines = m.lines;
+      updateLevelButtons(m.counts);
+      if (m.id === state.viewId) {
+        const grew = m.rowCount - state.rowCount;
+        state.rowCount = m.rowCount;
+        state.matches = m.matches;
+        for (const key of [...state.cache.keys()]) if (key >= m.firstRow) state.cache.delete(key);
+        state.requested = '';
+        matchCount.textContent = state.query.text && !searchBox.classList.contains('invalid') ? `${m.matches.toLocaleString()} ${m.matches === 1 ? 'match' : 'matches'}` : '';
+        if (!state.pinned && grew > 0) {
+          state.unseen += grew;
+          drawNewLines();
+        }
+        if (state.wrap) requestWrap(true);
+        render();
+      }
+      drawStatus();
+      break;
+    }
+    case 'follow-stopped':
+      setFollow(false);
+      state.note = `Stopped following: ${m.reason}`;
+      drawStatus();
+      break;
+    case 'failed':
+      showStart();
+      progress.classList.add('error');
+      progress.textContent = m.message;
       break;
     case 'wrap':
       if (m.id !== state.viewId || m.cols !== state.wrapCols || !state.wrap) return;
@@ -306,9 +380,17 @@ function draw(): void {
   // Wrap is on but the layout for these rows is still on its way: keep the
   // old screen for that moment rather than flash an unwrapped one.
   if (state.wrap && !st && state.rowCount > 0) return;
-  const w = visibleRows();
+  let w = visibleRows();
   rowsEl.classList.toggle('wrap', st !== null);
   spacer.style.height = `${w.totalHeight}px`;
+  // Following and at the end: stay at the end as lines arrive.
+  if (state.follow && state.pinned) {
+    const end = log.scrollHeight - log.clientHeight;
+    if (log.scrollTop < end - 1) {
+      log.scrollTop = end;
+      w = visibleRows();
+    }
+  }
   rowsEl.style.transform = `translateY(${w.offset}px)`;
 
   let missing = false;
@@ -502,11 +584,83 @@ function scrollToRow(row: number): void {
   render();
 }
 
-log.addEventListener('scroll', render);
+log.addEventListener('scroll', () => {
+  // Scrolling up while following stops sticking to the end; back at the end, it sticks again.
+  if (state.follow) {
+    const atEnd = log.scrollTop >= log.scrollHeight - log.clientHeight - ROW_HEIGHT;
+    if (atEnd !== state.pinned) {
+      state.pinned = atEnd;
+      if (atEnd) state.unseen = 0;
+      drawNewLines();
+    }
+  }
+  render();
+});
 window.addEventListener('resize', () => {
   if (state.wrap) requestWrap(false);
   render();
 });
+
+// ---- Live tail ---------------------------------------------------------------
+
+// Off by default; turn it on once the file is open (ADR 0009). The worker
+// looks at the file about once a second while the tab is visible.
+const followBtn = $<HTMLButtonElement>('follow-toggle');
+const newLinesBtn = $<HTMLButtonElement>('new-lines');
+
+function setFollowable(on: boolean): void {
+  state.followable = on;
+  followBtn.disabled = !on;
+  followBtn.title = on
+    ? 'Follow the file as it grows, like tail -f (Shift+F)'
+    : "Live tail works for files opened from Grepsy's start screen (choose or drop a file), not for links, file tabs, pasted text or .gz files";
+}
+setFollowable(false);
+
+function setFollow(on: boolean): void {
+  on = on && state.followable;
+  state.follow = on;
+  state.pinned = on;
+  state.unseen = 0;
+  followBtn.setAttribute('aria-pressed', String(on));
+  if (on) state.note = '';
+  sendFollow();
+  drawNewLines();
+  drawStatus();
+  render();
+}
+
+/** Looking at a hidden tab is wasted work: pause while it's in the background. */
+function sendFollow(): void {
+  send({ type: 'follow', on: state.follow && document.visibilityState === 'visible' });
+}
+document.addEventListener('visibilitychange', () => {
+  if (state.follow) sendFollow();
+});
+
+function drawNewLines(): void {
+  newLinesBtn.hidden = !state.follow || state.pinned || state.unseen === 0;
+  newLinesBtn.textContent = `↓ ${state.unseen.toLocaleString()} new ${state.unseen === 1 ? 'line' : 'lines'}`;
+}
+
+followBtn.addEventListener('click', () => setFollow(!state.follow));
+newLinesBtn.addEventListener('click', () => {
+  state.pinned = true;
+  state.unseen = 0;
+  drawNewLines();
+  render();
+  log.focus();
+});
+
+function drawStatus(): void {
+  const parts = [
+    `${state.rowCount.toLocaleString()} rows`,
+    `${state.lines.toLocaleString()} lines`,
+    state.follow ? 'following' : `read in ${state.loadMs.toLocaleString()} ms`,
+  ];
+  if (state.note) parts.push(state.note);
+  status.textContent = parts.join(' · ');
+}
 
 // ---- Word wrap -------------------------------------------------------------
 
@@ -586,7 +740,19 @@ try {
 
 // ---- Toolbar --------------------------------------------------------------
 
-function buildLevelButtons(counts: number[]): void {
+/** Updates the counts on the level buttons as live tail adds lines; adds a button for a level seen for the first time. */
+function updateLevelButtons(counts: number[]): void {
+  const buttons = levelsBar.querySelectorAll<HTMLButtonElement>('.level');
+  const shown = counts.filter((c) => c > 0).length;
+  if (shown !== buttons.length) {
+    buildLevelButtons(counts, true);
+    return;
+  }
+  for (const b of buttons) b.querySelector('.n')!.textContent = (counts[Number(b.dataset.code)] ?? 0).toLocaleString();
+}
+
+/** `keep`: leave the level choice as it is (live tail), instead of switching every level on. */
+function buildLevelButtons(counts: number[], keep = false): void {
   levelsBar.replaceChildren();
   const on: number[] = [];
   // Show errors first, then the rest in order; "no level" last.
@@ -599,7 +765,7 @@ function buildLevelButtons(counts: number[]): void {
     b.type = 'button';
     b.className = 'level';
     b.dataset.code = String(code);
-    b.setAttribute('aria-pressed', 'true');
+    b.setAttribute('aria-pressed', String(!keep || state.query.levels.includes(code)));
     b.title = `Show only ${LEVEL_LABELS[code]!.toLowerCase()} (click again for all; Ctrl+click to add or remove)`;
     b.append(LEVEL_LABELS[code]!);
     const n = document.createElement('span');
@@ -615,7 +781,7 @@ function buildLevelButtons(counts: number[]): void {
     });
     levelsBar.append(b);
   }
-  state.query.levels = on;
+  if (!keep) state.query.levels = on;
   allLevels = [...on];
 }
 let allLevels: number[] = [];
@@ -690,6 +856,11 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (e.target instanceof HTMLInputElement) return;
+  if (e.key === 'F' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    if (state.followable) setFollow(!state.follow);
+    return;
+  }
   if (e.key === '/') {
     e.preventDefault();
     search.focus();

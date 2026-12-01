@@ -11,7 +11,10 @@ export interface ViewQuery {
 }
 
 export type Request =
-  | { type: 'open'; file: File }
+  /** `handle` is set when the file came from the file picker or a drop, so it can be followed. */
+  | { type: 'open'; file: File; handle?: FileSystemFileHandle }
+  /** Live tail on or off: look for new lines about once a second (and once right away). */
+  | { type: 'follow'; on: boolean }
   | { type: 'view'; id: number; query: ViewQuery }
   | { type: 'expand'; id: number; start: number; end: number }
   | { type: 'collapse'; id: number; start: number; end: number }
@@ -49,7 +52,18 @@ export type Row =
 
 export type Response =
   | { type: 'progress'; lines: number; bytes: number; totalBytes: number }
-  | { type: 'loaded'; lines: number; counts: number[]; ms: number }
+  /** `followable`: the file can be live-tailed. `reload`: the followed file was truncated or replaced and read again. */
+  | { type: 'loaded'; lines: number; counts: number[]; ms: number; followable: boolean; reload: boolean }
+  /**
+   * Live tail added lines. When `id` is the current view, rows from
+   * `firstRow` on changed (the rest are new) and `rowCount`/`matches` are
+   * the view's new totals.
+   */
+  | { type: 'appended'; id: number; lines: number; added: number; counts: number[]; firstRow: number; rowCount: number; matches: number }
+  /** The file couldn't be read. */
+  | { type: 'failed'; message: string }
+  /** Live tail stopped on its own, e.g. the file was deleted. */
+  | { type: 'follow-stopped'; reason: string }
   | { type: 'view'; id: number; rowCount: number; matches: number; bookmarks: number; error: string | null }
   | { type: 'rows'; id: number; start: number; rows: Row[] }
   | { type: 'found'; id: number; row: number | null }

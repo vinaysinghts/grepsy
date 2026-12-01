@@ -109,6 +109,7 @@
         <div class="spacer" id="spacer"></div>
         <div class="rows" id="rows"></div>
       </div>
+      <button type="button" class="new-lines" id="new-lines" hidden title="Jump to the end and keep following">↓ new lines</button>
     </div>
     <footer class="status">
       <span id="status"></span>
@@ -118,6 +119,7 @@
         <span id="bookmark-status"></span>
         <button type="button" class="link-btn" id="bm-next" title="Next bookmark (F2)" aria-label="Next bookmark">›</button>
       </span>
+      <button type="button" class="link-btn follow" id="follow-toggle" aria-pressed="false" disabled>Follow</button>
       <button type="button" class="link-btn" id="wrap-toggle" aria-pressed="false" title="Wrap long lines (Alt+Z)">Wrap</button>
       <button type="button" class="link-btn" id="copy-shown" title="Copy every line shown, including lines you expanded">Copy shown</button>
       <button type="button" class="link-btn" id="save-shown" title="Save every line shown as a .log file">Save as .log</button>
@@ -135,6 +137,7 @@
       <dt>Click a level</dt><dd>Show only that level (click again for all)</dd>
       <dt><kbd>Ctrl</kbd>+click a level</dt><dd>Add or remove that level</dd>
       <dt><kbd>Alt</kbd>+<kbd>Z</kbd></dt><dd>Wrap long lines on or off</dd>
+      <dt><kbd>Shift</kbd>+<kbd>F</kbd></dt><dd>Follow the file as it grows (live tail)</dd>
       <dt><kbd>Esc</kbd></dt><dd>Leave the search box or close menus</dd>
     </dl>
     <form method="dialog"><button class="tool-btn">Close</button></form>
