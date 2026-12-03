@@ -28,6 +28,7 @@ Drop in a .log, .txt, .jsonl or .gz file, paste text, or open a URL. Then:
 • Bookmark lines and jump between them with F2
 • Pretty-print JSON and XML found inside a log line
 • Word wrap for long lines
+• Live tail: turn on Follow to watch a growing log, like tail -f (off by default)
 • Light, dark, or follow your system theme
 • Viewing a plain text log in a tab? Click the Grepsy icon and open it right there
 • Local .log files open straight in Grepsy (turn off any time in the popup)
