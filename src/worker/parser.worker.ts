@@ -160,7 +160,18 @@ async function startTail(source: TailSource, file: File): Promise<Tail> {
   const head = new Uint8Array(await file.slice(0, HEAD_BYTES).arrayBuffer());
   const edge = await edgeBytes(file, cursor.committed);
   const link: UrlTailState | null =
-    source.kind === 'url' ? { url: source.url, committed: cursor.committed, edge, head, size: file.size, ranges: true, etag: null } : null;
+    source.kind === 'url'
+      ? {
+          url: source.url,
+          committed: cursor.committed,
+          edge,
+          head,
+          size: file.size,
+          rest: new Uint8Array(await file.slice(cursor.committed).arrayBuffer()),
+          ranges: true,
+          etag: null,
+        }
+      : null;
   return {
     source,
     cursor,
@@ -234,6 +245,7 @@ async function poll(): Promise<void> {
     }
     const { bytes } = look;
     const got = readAppended(bytes, t.cursor);
+    const before = t.cursor.committed;
     t.size = look.size;
     t.modified = look.modified;
     t.head = look.head;
@@ -251,6 +263,7 @@ async function poll(): Promise<void> {
       t.link.edge = t.edge;
       t.link.head = t.head;
       t.link.size = t.size;
+      t.link.rest = bytes.slice(got.cursor.committed - before);
     }
     const replace = t.partial;
     t.partial = got.partial !== '';

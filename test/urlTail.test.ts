@@ -15,6 +15,7 @@ function stateFor(url: string, content: string): UrlTailState {
     edge: bytes.slice(Math.max(0, committed - HEAD_BYTES), committed),
     head: bytes.slice(0, HEAD_BYTES),
     size: bytes.length,
+    rest: bytes.slice(committed),
     ranges: true,
     etag: null,
   };
@@ -114,6 +115,26 @@ describe('lookAtUrl', () => {
     expect(seen.at(-1)!.range).toBe(`bytes=0-${HEAD_BYTES - 1}`);
   });
 
+  it.each(['ranges', 'file'] as const)('redraws an unfinished last line that changed without growing (%s)', async (mode) => {
+    let disk = `${start}09:02 INFO step 1/3`;
+    const { fetchFn } = server(() => disk, mode);
+    const s = stateFor(mode === 'file' ? 'file:///var/log/app.log' : 'https://logs.example/app.log', disk);
+    disk = `${start}09:02 INFO step 2/3`;
+    const look = await lookAtUrl(s, fetchFn);
+    expect(look.kind === 'grew' && text(look.bytes)).toBe('09:02 INFO step 2/3');
+  });
+
+  it('reloads a same-size rewrite with the same first kilobyte from a server without ranges', async () => {
+    const banner = `# ${'='.repeat(1100)}\n`;
+    let disk = `${banner}09:00 INFO old one\n`;
+    const { fetchFn } = server(() => disk, 'no-ranges');
+    const s = stateFor('https://logs.example/app.log', disk);
+    s.ranges = false;
+    disk = `${banner}09:00 INFO new one\n`;
+    const look = await lookAtUrl(s, fetchFn);
+    expect(look.kind).toBe('reset');
+  });
+
   it('reloads a truncated file (416 from a web server)', async () => {
     let disk = `${'a'.repeat(3000)}\n`;
     const { fetchFn } = server(() => disk, 'ranges');
@@ -149,8 +170,8 @@ describe('lookAtUrl', () => {
     let look = await lookAtUrl(s, fetchFn);
     expect(look.kind === 'grew' && text(look.bytes)).toBe('09:02 INFO three\n');
     expect(s.ranges).toBe(false);
-    // Not changed: still a whole download, but nothing to add.
-    s.size = enc.encode(disk).length;
+    // Not changed: still a whole download, but nothing to add. (The worker moves the cursor like this after each look.)
+    Object.assign(s, { ...stateFor(s.url, disk), ranges: false });
     look = await lookAtUrl(s, fetchFn);
     expect(look).toEqual({ kind: 'same' });
     expect(seen[1]!.range).toBeNull();

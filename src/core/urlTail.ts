@@ -33,6 +33,8 @@ export interface UrlTailState {
   head: Uint8Array;
   /** File size at the last look. */
   size: number;
+  /** The bytes after `committed` at the last look: an unfinished last line ('' if none). */
+  rest: Uint8Array;
   /** Keep asking for ranges. Cleared once a server shows it ignores them. */
   ranges: boolean;
   /** The server's ETag at the last look, for a cheap "not changed" answer. */
@@ -97,7 +99,8 @@ export async function lookAtUrl(s: UrlTailState, fetchFn: Fetch = fetch): Promis
     if (!fullBody) {
       if (body.length < s.edge.length || !sameBytes(body.subarray(0, s.edge.length), s.edge)) return { kind: 'reset', whole: null };
       const size = from + body.length;
-      if (size === s.size) return { kind: 'same' };
+      // Compare the unfinished line too, so it is redrawn even if it changed without growing.
+      if (sameBytes(body.subarray(s.committed - from), s.rest)) return { kind: 'same' };
       // The edge matched, but a replacement can share it (a log rewritten
       // from the same template). Before appending, check the first kilobyte
       // too, as the handle path does: one small extra request, only on growth.
@@ -113,7 +116,9 @@ export async function lookAtUrl(s: UrlTailState, fetchFn: Fetch = fetch): Promis
 
   const head = body.subarray(0, HEAD_BYTES);
   const n = Math.min(head.length, s.head.length);
-  if (body.length === s.size && sameBytes(head.subarray(0, n), s.head.subarray(0, n))) return { kind: 'same' };
+  const sameStart = sameBytes(head.subarray(0, n), s.head.subarray(0, n));
+  const sameEdge = body.length >= s.committed && sameBytes(body.subarray(from, s.committed), s.edge);
+  if (sameStart && sameEdge && sameBytes(body.subarray(s.committed), s.rest)) return { kind: 'same' };
   if (
     body.length < s.committed ||
     !sameBytes(head.subarray(0, n), s.head.subarray(0, n)) ||
