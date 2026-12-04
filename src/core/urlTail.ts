@@ -98,6 +98,10 @@ export async function lookAtUrl(s: UrlTailState, fetchFn: Fetch = fetch): Promis
       if (body.length < s.edge.length || !sameBytes(body.subarray(0, s.edge.length), s.edge)) return { kind: 'reset', whole: null };
       const size = from + body.length;
       if (size === s.size) return { kind: 'same' };
+      // The edge matched, but a replacement can share it (a log rewritten
+      // from the same template). Before appending, check the first kilobyte
+      // too, as the handle path does: one small extra request, only on growth.
+      if (from > 0 && !(await sameHead(s, fetchFn))) return { kind: 'reset', whole: null };
       return { kind: 'grew', bytes: body.subarray(s.committed - from), size, head: s.head };
     }
     // file:// sent the whole file after all: stop asking for ranges.
@@ -118,6 +122,18 @@ export async function lookAtUrl(s: UrlTailState, fetchFn: Fetch = fetch): Promis
     return { kind: 'reset', whole: new Blob([body]) };
   }
   return { kind: 'grew', bytes: body.subarray(s.committed), size: body.length, head: head.slice() };
+}
+
+/** Whether the file still starts with the bytes it started with. Any failure counts as "no", which reloads it. */
+async function sameHead(s: UrlTailState, fetchFn: Fetch): Promise<boolean> {
+  try {
+    const res = await fetchFn(s.url, { headers: { Range: `bytes=0-${HEAD_BYTES - 1}` }, cache: 'no-store' });
+    if (!res.ok) return false;
+    const head = new Uint8Array(await res.arrayBuffer()).subarray(0, s.head.length);
+    return sameBytes(head, s.head);
+  } catch {
+    return false;
+  }
 }
 
 /** A 200 for a ranged file:// request that holds the whole file rather than the range. */

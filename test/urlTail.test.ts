@@ -48,14 +48,15 @@ function server(file: () => string | null, mode: 'ranges' | 'no-ranges' | 'file'
       headers.etag = etag;
       if (h.get('if-none-match') === etag) return new Response(null, { status: 304, headers });
     }
-    const range = /^bytes=(\d+)-$/.exec(h.get('range') ?? '');
+    const range = /^bytes=(\d+)-(\d*)$/.exec(h.get('range') ?? '');
     if (range && mode !== 'no-ranges') {
       const from = Number(range[1]);
       if (from >= bytes.length) {
         if (mode === 'file') throw new TypeError('Failed to fetch');
         return new Response(null, { status: 416, headers });
       }
-      return new Response(bytes.slice(from), { status: mode === 'file' ? 200 : 206, headers });
+      const end = range[2] ? Number(range[2]) + 1 : undefined;
+      return new Response(bytes.slice(from, end), { status: mode === 'file' ? 200 : 206, headers });
     }
     return new Response(bytes, { status: 200, headers });
   };
@@ -101,6 +102,16 @@ describe('lookAtUrl', () => {
     const s = stateFor('https://logs.example/app.log', disk);
     disk = `${'b'.repeat(3000)}\n`;
     expect(await lookAtUrl(s, fetchFn)).toEqual({ kind: 'reset', whole: null });
+  });
+
+  it.each(['ranges', 'file'] as const)('reloads a longer replacement that shares the last kilobyte read (%s)', async (mode) => {
+    const tailPart = `${'z'.repeat(1500)}\n`;
+    let disk = `old start\n${tailPart}`;
+    const { fetchFn, seen } = server(() => disk, mode);
+    const s = stateFor(mode === 'file' ? 'file:///var/log/app.log' : 'https://logs.example/app.log', disk);
+    disk = `new start\n${tailPart}more\n`;
+    expect(await lookAtUrl(s, fetchFn)).toEqual({ kind: 'reset', whole: null });
+    expect(seen.at(-1)!.range).toBe(`bytes=0-${HEAD_BYTES - 1}`);
   });
 
   it('reloads a truncated file (416 from a web server)', async () => {
