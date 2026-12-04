@@ -270,3 +270,10 @@ kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid var(--border-s
 .follow[aria-pressed='true']::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: currentColor; vertical-align: 1px; animation: follow-pulse 1.6s ease-in-out infinite; }
 @keyframes follow-pulse { 50% { opacity: 0.3; } }
 @media (prefers-reduced-motion: reduce) { .follow[aria-pressed='true']::before { animation: none; } }
+/* Can't follow this file: greyed out, with a hint above it on hover, focus or click. */
+.follow[aria-disabled='true'] { opacity: 0.5; cursor: help; }
+.follow[aria-disabled='true']:hover { color: var(--muted); background: none; }
+.follow-hint { position: absolute; bottom: 8px; z-index: 6; width: 290px; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--popover); color: var(--text); font-size: 12px; line-height: 1.45; box-shadow: 0 4px 12px var(--shadow); }
+.follow-hint[hidden] { display: none; }
+.follow-hint strong { display: block; margin-bottom: 2px; color: var(--text-strong); font-weight: 600; }
+.follow-hint b { color: var(--text-strong); font-weight: 600; }

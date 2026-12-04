@@ -608,12 +608,37 @@ window.addEventListener('resize', () => {
 const followBtn = $<HTMLButtonElement>('follow-toggle');
 const newLinesBtn = $<HTMLButtonElement>('new-lines');
 
+const followHint = $('follow-hint');
+let hintTimer = 0;
+
+/**
+ * Follow stays visible when the file can't be followed, greyed out with a hint
+ * on hover or focus. It isn't `disabled`, because a disabled button gets no
+ * hover, focus or clicks, so the hint could never be shown.
+ */
 function setFollowable(on: boolean): void {
   state.followable = on;
-  followBtn.disabled = !on;
-  followBtn.title = on
-    ? 'Follow the file as it grows, like tail -f (Shift+F)'
-    : "Live tail works for files opened from Grepsy's start screen (choose or drop a file), not for links, file tabs, pasted text or .gz files";
+  followBtn.setAttribute('aria-disabled', String(!on));
+  followBtn.title = on ? 'Follow the file as it grows, like tail -f (Shift+F)' : '';
+  if (on) hideFollowHint();
+}
+
+/** Shows why Follow is off, lined up with the button's right edge. */
+function showFollowHint(): void {
+  if (state.followable) return;
+  clearTimeout(hintTimer);
+  const body = followHint.parentElement as HTMLElement;
+  followHint.style.right = `${Math.max(8, body.getBoundingClientRect().right - followBtn.getBoundingClientRect().right)}px`;
+  followHint.hidden = false;
+}
+/** For a click or Shift+F, where no hover keeps it open: hide it again after a while. */
+function flashFollowHint(): void {
+  showFollowHint();
+  hintTimer = window.setTimeout(hideFollowHint, 6000);
+}
+function hideFollowHint(): void {
+  clearTimeout(hintTimer);
+  followHint.hidden = true;
 }
 setFollowable(false);
 
@@ -643,7 +668,16 @@ function drawNewLines(): void {
   newLinesBtn.textContent = `↓ ${state.unseen.toLocaleString()} new ${state.unseen === 1 ? 'line' : 'lines'}`;
 }
 
-followBtn.addEventListener('click', () => setFollow(!state.follow));
+followBtn.addEventListener('click', () => {
+  if (state.followable) setFollow(!state.follow);
+  else flashFollowHint();
+});
+followBtn.addEventListener('mouseenter', showFollowHint);
+followBtn.addEventListener('mouseleave', hideFollowHint);
+followBtn.addEventListener('focus', () => {
+  if (followBtn.matches(':focus-visible')) showFollowHint();
+});
+followBtn.addEventListener('blur', hideFollowHint);
 newLinesBtn.addEventListener('click', () => {
   state.pinned = true;
   state.unseen = 0;
@@ -859,6 +893,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'F' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
     e.preventDefault();
     if (state.followable) setFollow(!state.follow);
+    else flashFollowHint();
     return;
   }
   if (e.key === '/') {
