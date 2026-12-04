@@ -39,8 +39,6 @@ Built for speed: a 1 million line, 76 MB log is ready in under a second. Lines a
 
 Private by design: your files never leave your computer. No analytics, no accounts, no remote code. Nothing is asked at install beyond storage for your quick filters and a one-tab look when you click the Grepsy icon.
 
-Open source: https://github.com/vinaysinghts/grepsy
-
 ## Single purpose (for the review form)
 
 View, search and filter log files locally in the browser.
