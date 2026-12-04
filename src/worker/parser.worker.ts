@@ -129,6 +129,11 @@ async function open(file: File, source?: TailSource, reload = false): Promise<vo
   if (generation !== loadGeneration) return;
   store = next;
   tail = followed;
+  if (reload && !tail && following) {
+    // Replaced by something that can't be followed (a .gz, say): say so rather than look at nothing.
+    setFollow(false);
+    post({ type: 'follow-stopped', reason: "The file was replaced with one that can't be followed." });
+  }
   // The page sends a fresh query for the new lines.
   query = null;
   viewId = -1;

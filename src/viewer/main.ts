@@ -259,6 +259,8 @@ worker.onmessage = (e: MessageEvent<Response>) => {
       if (m.reload) {
         // The followed file was truncated or replaced: keep the level choice.
         buildLevelButtons(m.counts, true);
+        // A replacement may no longer be followable (e.g. now a .gz); the worker then says Follow stopped.
+        setFollowable(m.followable);
         state.note = 'File was reset, read again from the start';
         state.unseen = 0;
         requestView();

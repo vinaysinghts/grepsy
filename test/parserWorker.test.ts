@@ -225,6 +225,20 @@ describe('parser worker', () => {
       expect(posted.find((m) => m.type === 'follow-stopped')).toMatchObject({ reason: 'logs.example answered 404 Not Found: the file was not found.' });
     });
 
+    it('stops following when the file is replaced with a .gz', async () => {
+      const { gzipSync } = await import('node:zlib');
+      const { posted, send } = await loadWorker();
+      const disk = growingFile('09:00 INFO one\n');
+      send({ type: 'open', file: disk.file(), source: { kind: 'handle', handle: disk.handle } });
+      await until(() => posted.some((m) => m.type === 'loaded'));
+      const gz = gzipSync('09:05 INFO packed\n');
+      (disk.handle as unknown as { getFile: () => Promise<File> }).getFile = async () => new File([gz], 'app.log', { lastModified: 99 });
+      send({ type: 'follow', on: true });
+      await until(() => posted.some((m) => m.type === 'follow-stopped'));
+      expect(posted.filter((m) => m.type === 'loaded').at(-1)).toMatchObject({ reload: true, followable: false });
+      expect(posted.find((m) => m.type === 'follow-stopped')).toMatchObject({ reason: expect.stringContaining("can't be followed") });
+    });
+
     it('offers no live tail for a .gz link', async () => {
       const { posted, send } = await loadWorker();
       const { gzipSync } = await import('node:zlib');
