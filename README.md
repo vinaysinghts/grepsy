@@ -29,7 +29,7 @@ Open huge log files in your browser, then filter, highlight and jump between err
 - **Pretty print:** JSON and XML inside a line get a faint dotted underline; click one to see it laid out.
 - **Quick filters:** save a search with ☆ or add one in **Quick filters**. Click it to filter; click its dot to also highlight it in every log. Saved across sessions.
 - **Word wrap:** **Wrap** in the status bar or Alt+Z.
-- **Live tail:** turn on **Follow** in the status bar (Shift+F) to watch new lines arrive, like `tail -f`. Off by default. Works for files you choose or drop, `.log` files opened in a tab, and web links (checked every few seconds). Scroll up to read and new lines wait behind a "↓ N new lines" button. See [ADR 9](docs/adr/0009-live-tail.md).
+- **Live tail:** turn on **Follow** in the status bar (Shift+F) to watch new lines arrive, like `tail -f`. Off by default. Works for files you choose or drop, `.log` files opened in a tab, and web links (checked every few seconds). Scroll up to read and new lines wait behind a "↓ N new lines" button. See [ADR 9](docs/adr/0009-live-tail.md). Pasted text and .gz files can't be followed; Follow is greyed out there and hovering it explains why.
 - **Jumps** (next match, error or bookmark) flash the line they land on.
 - **Theme:** the half-circle button switches between auto (follows your system), light and dark.
 - **Help and feedback:** the **?** menu has keyboard shortcuts, known issues, and links to report a bug or suggest a feature. See [docs/issue-workflow.md](docs/issue-workflow.md).
