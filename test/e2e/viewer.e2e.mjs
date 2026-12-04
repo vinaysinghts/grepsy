@@ -422,8 +422,20 @@ try {
   await page.waitForSelector('.rows:not(.wrap)');
   assert.equal(await page.getAttribute('#wrap-toggle', 'aria-pressed'), 'false');
 
-  // Live tail: a file from the input has no handle, so Follow is off and disabled.
-  assert.equal(await page.isDisabled('#follow-toggle'), true);
+  // Live tail: a file from the input has no handle, so Follow is greyed out,
+  // and hovering or clicking it says to open the file from the home screen.
+  assert.equal(await page.getAttribute('#follow-toggle', 'aria-disabled'), 'true');
+  assert.equal(await page.isHidden('#follow-hint'), true);
+  await page.hover('#follow-toggle');
+  assert.equal(await page.isVisible('#follow-hint'), true);
+  assert.match(await page.textContent('#follow-hint'), /home screen/);
+  await page.mouse.move(5, 5);
+  assert.equal(await page.isHidden('#follow-hint'), true);
+  // force: Playwright won't click an aria-disabled button, but people can.
+  await page.click('#follow-toggle', { force: true });
+  assert.equal(await page.isVisible('#follow-hint'), true, 'a click shows the hint too');
+  assert.equal(await page.getAttribute('#follow-toggle', 'aria-pressed'), 'false', 'and does not turn Follow on');
+  await page.locator('#log').focus();
   // A file from Chrome's picker can be followed. The picker can't be driven
   // headless, so it hands back a real handle to a file in the origin's private
   // file system, which the test then appends to like a running app would.
@@ -445,7 +457,7 @@ try {
   });
   await page.click('#drop');
   await page.waitForSelector('#viewer:not([hidden]) .row .gutter');
-  assert.equal(await page.isDisabled('#follow-toggle'), false);
+  assert.equal(await page.getAttribute('#follow-toggle', 'aria-disabled'), 'false');
   assert.equal(await page.getAttribute('#follow-toggle', 'aria-pressed'), 'false', 'Follow is off until you turn it on');
   await page.locator('#log').focus();
   await page.keyboard.press('Shift+F');
