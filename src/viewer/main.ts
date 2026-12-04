@@ -7,7 +7,7 @@ import { compileQuery } from '../core/query';
 import { computeWindow, scrollTopForRow } from '../core/virtual';
 import { GAP_SMALL, GAP_STEP } from '../core/view';
 import { rowAtUnit, wrapColumns } from '../core/wrap';
-import type { Request, Response, Row, ViewQuery } from '../worker/protocol';
+import type { Request, Response, Row, TailSource, ViewQuery } from '../worker/protocol';
 import { openShortcuts, setupHelpMenu } from './help';
 import { RuleStore } from './rules';
 import { fileNameFromUrl } from '../core/autoOpen';
@@ -65,8 +65,12 @@ const state = {
   /** Row to bring back to the top once a new wrap layout arrives (keeps your place on toggle). */
   anchorRow: -1,
   highlight: null as RegExp | null,
-  /** Live tail: the file can be followed (it came with a handle), the user turned Follow on, the view sticks to the end. */
+  /** Live tail: the file can be followed (it can be read again), the user turned Follow on, the view sticks to the end. */
   followable: false,
+  /** Where the open file came from, for Follow's tooltip and hint. */
+  source: 'none' as 'none' | 'handle' | 'file' | 'web' | 'pasted',
+  /** How often live tail looks for new lines, in ms. */
+  pollMs: 0,
   follow: false,
   pinned: false,
   /** Lines that arrived while you were reading above the end. */
@@ -94,23 +98,24 @@ function showStart(): void {
   startScreen.hidden = false;
 }
 
-function open(file: File, handle?: FileSystemFileHandle): void {
+function open(file: File, source?: TailSource, pasted = false): void {
   setFollow(false);
   state.followable = false;
+  state.source = pasted ? 'pasted' : !source ? 'none' : source.kind === 'handle' ? 'handle' : source.url.startsWith('file:') ? 'file' : 'web';
   state.note = '';
   progress.textContent = `Reading ${file.name}…`;
   showLoading(`Opening ${file.name}`);
   fileName.textContent = file.name;
   fileName.title = file.name;
   document.title = `${file.name} · Grepsy`;
-  send({ type: 'open', file, handle });
+  send({ type: 'open', file, source });
 }
 
 // Pasting: a button that reveals a text box, or Ctrl+V anywhere on the start screen.
 const pasteBox = $('paste-box');
 const pasteInput = $<HTMLTextAreaElement>('paste-input');
 const openPasted = (text: string) => {
-  if (text.trim()) open(new File([text], 'pasted.log', { type: 'text/plain' }));
+  if (text.trim()) open(new File([text], 'pasted.log', { type: 'text/plain' }), undefined, true);
 };
 $('paste-btn').addEventListener('click', () => {
   pasteBox.hidden = false;
@@ -139,7 +144,7 @@ drop.addEventListener('click', (e) => {
       types: [{ description: 'Logs', accept: { 'text/plain': ['.log', '.txt', '.json', '.jsonl', '.out', '.err'], 'application/gzip': ['.gz'] } }],
     })
     .then(async ([handle]) => {
-      if (handle) open(await handle.getFile(), handle);
+      if (handle) open(await handle.getFile(), { kind: 'handle', handle });
     })
     .catch((err: Error) => {
       if (err.name === 'AbortError') return;
@@ -165,7 +170,7 @@ document.addEventListener('drop', (e) => {
   const item = e.dataTransfer?.items[0];
   const handle = item?.kind === 'file' && item.getAsFileSystemHandle ? item.getAsFileSystemHandle().catch(() => null) : null;
   if (!handle) return open(f);
-  void handle.then((h) => open(f, h?.kind === 'file' ? (h as FileSystemFileHandle) : undefined));
+  void handle.then((h) => open(f, h?.kind === 'file' ? { kind: 'handle', handle: h as FileSystemFileHandle } : undefined));
 });
 $('home').addEventListener('click', () => {
   location.href = 'viewer.html';
@@ -195,7 +200,8 @@ async function openUrl(url: string, askForAccess: boolean): Promise<'ok' | 'netw
   progress.textContent = `Downloading ${url}…`;
   showLoading(`Downloading ${fileNameFromUrl(url)}`, new URL(url).protocol === 'file:' ? 'from this computer' : `from ${new URL(url).host}`);
   try {
-    open(await fetchAsFile(url, askForAccess));
+    // A link can be followed by downloading it again (file:// tabs too).
+    open(await fetchAsFile(url, askForAccess), { kind: 'url', url });
     void rememberRecent(chrome.storage.local, url);
     keepOpenNote(url);
     return 'ok';
@@ -259,6 +265,7 @@ worker.onmessage = (e: MessageEvent<Response>) => {
         break;
       }
       buildLevelButtons(m.counts);
+      state.pollMs = m.pollMs;
       setFollowable(m.followable);
       startScreen.hidden = true;
       loading.hidden = true;
@@ -301,6 +308,10 @@ worker.onmessage = (e: MessageEvent<Response>) => {
       drawStatus();
       break;
     }
+    case 'pace':
+      state.pollMs = m.ms;
+      drawStatus();
+      break;
     case 'follow-stopped':
       setFollow(false);
       state.note = `Stopped following: ${m.reason}`;
@@ -619,8 +630,23 @@ let hintTimer = 0;
 function setFollowable(on: boolean): void {
   state.followable = on;
   followBtn.setAttribute('aria-disabled', String(!on));
-  followBtn.title = on ? 'Follow the file as it grows, like tail -f (Shift+F)' : '';
+  followBtn.title = on ? followTitle() : '';
   if (on) hideFollowHint();
+  else followHint.innerHTML = followHintHtml();
+}
+
+/** What Follow does for this file: links are downloaded again, so they say how often. */
+function followTitle(): string {
+  if (state.source === 'web') return `Download new lines every few seconds while this tab is open, like tail -f (Shift+F)`;
+  if (state.source === 'file') return 'Re-read this file for new lines while this tab is open, like tail -f (Shift+F)';
+  return 'Follow the file as it grows, like tail -f (Shift+F)';
+}
+
+/** Why this file can't be followed. Fixed text only (it is set as HTML). */
+function followHintHtml(): string {
+  if (state.source === 'pasted') return "<strong>Pasted text can't be followed.</strong> It never grows. Open the log file itself to watch new lines arrive.";
+  if (/\.gz$/i.test(fileName.textContent ?? '')) return "<strong>Compressed (.gz) files can't be followed.</strong> Open the uncompressed log to watch new lines arrive.";
+  return '<strong>Follow needs a file Grepsy can read again.</strong> Click <b>Grepsy</b> at the top left, then choose or drop this file there.';
 }
 
 /** Shows why Follow is off, lined up with the button's right edge. */
@@ -686,11 +712,17 @@ newLinesBtn.addEventListener('click', () => {
   log.focus();
 });
 
+/** "following", plus how often for anything not looked at every second. */
+function followingText(): string {
+  if (state.pollMs <= 1000) return 'following';
+  return `following, every ${Math.round(state.pollMs / 1000)} s`;
+}
+
 function drawStatus(): void {
   const parts = [
     `${state.rowCount.toLocaleString()} rows`,
     `${state.lines.toLocaleString()} lines`,
-    state.follow ? 'following' : `read in ${state.loadMs.toLocaleString()} ms`,
+    state.follow ? followingText() : `read in ${state.loadMs.toLocaleString()} ms`,
   ];
   if (state.note) parts.push(state.note);
   status.textContent = parts.join(' · ');

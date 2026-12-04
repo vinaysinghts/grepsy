@@ -10,10 +10,17 @@ export interface ViewQuery {
   levels: number[];
 }
 
+/**
+ * Where an opened file can be read again for live tail: a handle from the file
+ * picker or a drop, or the link it was downloaded from (http(s), or a file://
+ * tab sent to the viewer). Pasted text has neither.
+ */
+export type TailSource = { kind: 'handle'; handle: FileSystemFileHandle } | { kind: 'url'; url: string };
+
 export type Request =
-  /** `handle` is set when the file came from the file picker or a drop, so it can be followed. */
-  | { type: 'open'; file: File; handle?: FileSystemFileHandle }
-  /** Live tail on or off: look for new lines about once a second (and once right away). */
+  /** `source` is set when the file can be read again later, so it can be followed. */
+  | { type: 'open'; file: File; source?: TailSource }
+  /** Live tail on or off: look for new lines every second or few (and once right away). */
   | { type: 'follow'; on: boolean }
   | { type: 'view'; id: number; query: ViewQuery }
   | { type: 'expand'; id: number; start: number; end: number }
@@ -52,8 +59,13 @@ export type Row =
 
 export type Response =
   | { type: 'progress'; lines: number; bytes: number; totalBytes: number }
-  /** `followable`: the file can be live-tailed. `reload`: the followed file was truncated or replaced and read again. */
-  | { type: 'loaded'; lines: number; counts: number[]; ms: number; followable: boolean; reload: boolean }
+  /**
+   * `followable`: the file can be live-tailed, looking every `pollMs`.
+   * `reload`: the followed file was truncated or replaced and read again.
+   */
+  | { type: 'loaded'; lines: number; counts: number[]; ms: number; followable: boolean; reload: boolean; pollMs: number }
+  /** Live tail now looks every `ms` (a link that must be downloaded whole is looked at less often as it grows). */
+  | { type: 'pace'; ms: number }
   /**
    * Live tail added lines. When `id` is the current view, rows from
    * `firstRow` on changed (the rest are new) and `rowCount`/`matches` are

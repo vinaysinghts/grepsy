@@ -1,12 +1,14 @@
 /// <reference lib="webworker" />
+import { fileNameFromUrl } from '../core/autoOpen';
 import { detectLevel } from '../core/level';
 import { LineStore } from '../core/lineStore';
 import { compileQuery } from '../core/query';
 import { isGzip, readLines } from '../core/readLines';
 import { HEAD_BYTES, cursorAtEnd, readAppended, sameBytes, type TailCursor } from '../core/tail';
+import { BASE_POLL_MS, LookFailed, MAX_FAILED_LOOKS, fetchWhole, lookAtUrl, pollDelay, type UrlTailState } from '../core/urlTail';
 import { buildRows, buildView, firstRowFrom, gapRange, isGap, mergeRange } from '../core/view';
 import { visualLines, wrapStarts } from '../core/wrap';
-import type { Request, Response, Row, ViewQuery } from './protocol';
+import type { Request, Response, Row, TailSource, ViewQuery } from './protocol';
 
 // All file data lives here, off the main thread. The page only ever asks for
 // the rows on screen, so a multi-GB log never blocks scrolling or typing.
@@ -30,7 +32,7 @@ let viewId = 0;
 
 /** A followed file: where its complete lines end, and how it looked last time. */
 interface Tail {
-  handle: FileSystemFileHandle;
+  source: TailSource;
   cursor: TailCursor;
   /** The store's last line is still being written and will be replaced. */
   partial: boolean;
@@ -40,12 +42,19 @@ interface Tail {
   head: Uint8Array;
   /** The bytes just before `cursor.committed`: a replacement that starts the same still differs here. */
   edge: Uint8Array;
+  /** For a link: whether the server sends just the new bytes, and its last ETag. */
+  link: UrlTailState | null;
+  /** The wait before the next look, and looks that failed in a row. */
+  delay: number;
+  failures: number;
 }
 let tail: Tail | null = null;
 let following = false;
 let pollTimer: ReturnType<typeof setTimeout> | undefined;
 let polling = false;
-const POLL_MS = 1000;
+
+/** Follow gave up: the reason is shown in the status bar. */
+class StopFollow extends Error {}
 
 function post(msg: Response): void {
   self.postMessage(msg);
@@ -76,7 +85,8 @@ async function readAll(file: File, generation: number): Promise<LineStore> {
   return next;
 }
 
-async function open(file: File, handle?: FileSystemFileHandle, reload = false): Promise<void> {
+async function open(file: File, source?: TailSource, reload = false): Promise<void> {
+  const handle = source?.kind === 'handle' ? source.handle : undefined;
   // A newer open (another file picked or dropped mid-load) supersedes this
   // one: each load fills its own store and only the latest one is published.
   const generation = ++loadGeneration;
@@ -112,7 +122,7 @@ async function open(file: File, handle?: FileSystemFileHandle, reload = false): 
   if (generation !== loadGeneration) return;
   let followed: Tail | null = null;
   try {
-    followed = handle && !(await isGzip(file)) ? await startTail(handle, file) : null;
+    followed = source && !(await isGzip(file)) ? await startTail(source, file) : null;
   } catch {
     // Changed again in the meantime: open it, just without live tail.
   }
@@ -134,22 +144,35 @@ async function open(file: File, handle?: FileSystemFileHandle, reload = false): 
     ms: Math.round(performance.now() - started),
     followable: tail !== null,
     reload,
+    pollMs: tail?.delay ?? 0,
   });
 }
 
 // ---- Live tail ------------------------------------------------------------
 
-async function startTail(handle: FileSystemFileHandle, file: File): Promise<Tail> {
+async function startTail(source: TailSource, file: File): Promise<Tail> {
   const cursor = await cursorAtEnd(file);
+  const head = new Uint8Array(await file.slice(0, HEAD_BYTES).arrayBuffer());
+  const edge = await edgeBytes(file, cursor.committed);
+  const link: UrlTailState | null =
+    source.kind === 'url' ? { url: source.url, committed: cursor.committed, edge, head, size: file.size, ranges: true, etag: null } : null;
   return {
-    handle,
+    source,
     cursor,
     partial: cursor.committed < file.size,
     size: file.size,
     modified: file.lastModified,
-    head: new Uint8Array(await file.slice(0, HEAD_BYTES).arrayBuffer()),
-    edge: await edgeBytes(file, cursor.committed),
+    head,
+    edge,
+    link,
+    delay: baseDelay(source),
+    failures: 0,
   };
+}
+
+function baseDelay(source: TailSource): number {
+  if (source.kind === 'handle') return BASE_POLL_MS.handle;
+  return source.url.startsWith('file:') ? BASE_POLL_MS.file : BASE_POLL_MS.web;
 }
 
 function edgeBytes(file: Blob, committed: number): Promise<Uint8Array> {
@@ -171,52 +194,44 @@ async function tick(): Promise<void> {
     await poll();
   } catch (err) {
     setFollow(false);
-    post({ type: 'follow-stopped', reason: `Can't read the file any more (${(err as Error).message}).` });
+    const reason = err instanceof StopFollow ? err.message : `Can't read the file any more (${(err as Error).message}).`;
+    post({ type: 'follow-stopped', reason });
   }
-  if (following) pollTimer = setTimeout(() => void tick(), POLL_MS);
+  if (following) pollTimer = setTimeout(() => void tick(), tail?.delay ?? BASE_POLL_MS.handle);
 }
+
+/** What one look found: nothing, new bytes after the cursor, or a file to read again from the start. */
+type Look =
+  | { kind: 'same' }
+  | { kind: 'grew'; bytes: Uint8Array; size: number; modified: number; head: Uint8Array }
+  | { kind: 'reset'; file: File };
 
 /** One look at the followed file: read what it gained, or reload it if it shrank or was replaced. */
 async function poll(): Promise<void> {
   const t = tail;
   if (!t || polling) return;
   polling = true;
+  const started = performance.now();
+  let wholeBytes = 0;
   try {
-    let file: File;
-    try {
-      file = await t.handle.getFile();
-    } catch (err) {
-      setFollow(false);
-      const gone = err instanceof DOMException && err.name === 'NotFoundError';
-      post({ type: 'follow-stopped', reason: gone ? 'The file was moved or deleted.' : `Can't read the file any more (${(err as Error).message}).` });
+    let look: Look;
+    if (t.source.kind === 'url' && t.link) {
+      look = await lookAtLink(t.link, t);
+      // Without ranges each look downloads the whole file: look less often as it grows.
+      if (!t.link.ranges) wholeBytes = t.link.size;
+    } else if (t.source.kind === 'handle') {
+      look = await lookAtHandle(t, t.source.handle);
+    } else return;
+    if (tail !== t || look.kind === 'same') return;
+    if (look.kind === 'reset') {
+      await open(look.file, t.source, true);
       return;
     }
-    if (tail !== t || (file.size === t.size && file.lastModified === t.modified)) return;
-    let head: Uint8Array;
-    let bytes: Uint8Array;
-    try {
-      head = new Uint8Array(await file.slice(0, HEAD_BYTES).arrayBuffer());
-      const n = Math.min(head.length, t.head.length);
-      if (
-        file.size < t.cursor.committed ||
-        !sameBytes(head.subarray(0, n), t.head.subarray(0, n)) ||
-        !sameBytes(await edgeBytes(file, t.cursor.committed), t.edge)
-      ) {
-        // Truncated, or rotated to a new file under the same name: start over.
-        await open(file, t.handle, true);
-        return;
-      }
-      bytes = new Uint8Array(await file.slice(t.cursor.committed, file.size).arrayBuffer());
-    } catch (err) {
-      // Written to again while we read: the next look gets a fresh copy.
-      if (isChangedWhileReading(err)) return;
-      throw err;
-    }
-    if (tail !== t) return;
+    const { bytes } = look;
     const got = readAppended(bytes, t.cursor);
-    t.size = file.size;
-    t.modified = file.lastModified;
-    t.head = head;
+    t.size = look.size;
+    t.modified = look.modified;
+    t.head = look.head;
     if (got.cursor.committed !== t.cursor.committed) {
       // The new edge is already in hand: the last bytes read, plus earlier edge bytes if few were read.
       const end = got.cursor.committed - t.cursor.committed;
@@ -226,11 +241,73 @@ async function poll(): Promise<void> {
       t.edge = joined.slice(Math.max(0, joined.length - HEAD_BYTES));
     }
     t.cursor = got.cursor;
+    if (t.link) {
+      t.link.committed = got.cursor.committed;
+      t.link.edge = t.edge;
+      t.link.head = t.head;
+      t.link.size = t.size;
+    }
     const replace = t.partial;
     t.partial = got.partial !== '';
     appendLines(got.lines, got.partial, replace);
   } finally {
     polling = false;
+    if (tail === t) {
+      const delay = pollDelay(baseDelay(t.source), wholeBytes, performance.now() - started);
+      if (delay !== t.delay) {
+        t.delay = delay;
+        post({ type: 'pace', ms: delay });
+      }
+    }
+  }
+}
+
+async function lookAtHandle(t: Tail, handle: FileSystemFileHandle): Promise<Look> {
+  let file: File;
+  try {
+    file = await handle.getFile();
+  } catch (err) {
+    const gone = err instanceof DOMException && err.name === 'NotFoundError';
+    throw new StopFollow(gone ? 'The file was moved or deleted.' : `Can't read the file any more (${(err as Error).message}).`);
+  }
+  if (file.size === t.size && file.lastModified === t.modified) return { kind: 'same' };
+  try {
+    const head = new Uint8Array(await file.slice(0, HEAD_BYTES).arrayBuffer());
+    const n = Math.min(head.length, t.head.length);
+    if (
+      file.size < t.cursor.committed ||
+      !sameBytes(head.subarray(0, n), t.head.subarray(0, n)) ||
+      !sameBytes(await edgeBytes(file, t.cursor.committed), t.edge)
+    ) {
+      // Truncated, or rotated to a new file under the same name: start over.
+      return { kind: 'reset', file };
+    }
+    const bytes = new Uint8Array(await file.slice(t.cursor.committed, file.size).arrayBuffer());
+    return { kind: 'grew', bytes, size: file.size, modified: file.lastModified, head };
+  } catch (err) {
+    // Written to again while we read: the next look gets a fresh copy.
+    if (isChangedWhileReading(err)) return { kind: 'same' };
+    throw err;
+  }
+}
+
+/**
+ * A link has no handle: download again, just the new end where the server
+ * allows it (core/urlTail.ts). A dropped connection or a 5xx is tried again
+ * a couple of times before Follow gives up.
+ */
+async function lookAtLink(link: UrlTailState, t: Tail): Promise<Look> {
+  try {
+    const look = await lookAtUrl(link);
+    t.failures = 0;
+    if (look.kind === 'same') return look;
+    if (look.kind === 'grew') return { kind: 'grew', bytes: look.bytes, size: look.size, modified: 0, head: look.head };
+    const whole = look.whole ?? (await fetchWhole(link.url));
+    return { kind: 'reset', file: new File([whole], fileNameFromUrl(link.url)) };
+  } catch (err) {
+    if (!(err instanceof LookFailed)) throw err;
+    if (err.transient && ++t.failures < MAX_FAILED_LOOKS) return { kind: 'same' };
+    throw new StopFollow(err.message);
   }
 }
 
@@ -419,7 +496,7 @@ self.onmessage = (e: MessageEvent<Request>) => {
   const m = e.data;
   switch (m.type) {
     case 'open':
-      void open(m.file, m.handle);
+      void open(m.file, m.source);
       break;
     case 'follow':
       setFollow(m.on && tail !== null);
