@@ -118,7 +118,7 @@ describe('parser worker', () => {
     it('adds new lines, finishes the unfinished last line and filters only what is new', async () => {
       const { posted, send } = await loadWorker();
       const disk = growingFile('09:00 INFO one\n09:01 ERROR two\n09:02 ERROR thr');
-      send({ type: 'open', file: disk.file(), handle: disk.handle });
+      send({ type: 'open', file: disk.file(), source: { kind: 'handle', handle: disk.handle } });
       await until(() => posted.some((m) => m.type === 'loaded'));
       expect(posted.find((m) => m.type === 'loaded')).toMatchObject({ lines: 3, followable: true });
       send({ type: 'view', id: 1, query: errorsOnly });
@@ -138,7 +138,7 @@ describe('parser worker', () => {
     it('reads the file again from the start when it is truncated', async () => {
       const { posted, send } = await loadWorker();
       const disk = growingFile('09:00 INFO one\n09:01 INFO two\n');
-      send({ type: 'open', file: disk.file(), handle: disk.handle });
+      send({ type: 'open', file: disk.file(), source: { kind: 'handle', handle: disk.handle } });
       await until(() => posted.some((m) => m.type === 'loaded'));
       disk.write('09:05 ERROR fresh\n');
       send({ type: 'follow', on: true });
@@ -151,7 +151,7 @@ describe('parser worker', () => {
       const { posted, send } = await loadWorker();
       const banner = `# ${'='.repeat(1100)}\n`;
       const disk = growingFile(`${banner}09:00 INFO old one\n`);
-      send({ type: 'open', file: disk.file(), handle: disk.handle });
+      send({ type: 'open', file: disk.file(), source: { kind: 'handle', handle: disk.handle } });
       await until(() => posted.some((m) => m.type === 'loaded'));
       disk.write(`${banner}09:05 INFO new one\n09:06 INFO new two\n`);
       send({ type: 'follow', on: true });
@@ -177,7 +177,7 @@ describe('parser worker', () => {
           throw new DOMException('gone', 'NotFoundError');
         },
       } as unknown as FileSystemFileHandle;
-      send({ type: 'open', file, handle });
+      send({ type: 'open', file, source: { kind: 'handle', handle } });
       await until(() => posted.some((m) => m.type === 'failed'));
       expect(posted.find((m) => m.type === 'failed')).toMatchObject({ message: expect.stringContaining('app.log') });
     });
@@ -185,12 +185,66 @@ describe('parser worker', () => {
     it('stops following when the file is deleted', async () => {
       const { posted, send } = await loadWorker();
       const disk = growingFile('09:00 INFO one\n');
-      send({ type: 'open', file: disk.file(), handle: disk.handle });
+      send({ type: 'open', file: disk.file(), source: { kind: 'handle', handle: disk.handle } });
       await until(() => posted.some((m) => m.type === 'loaded'));
       disk.remove();
       send({ type: 'follow', on: true });
       await until(() => posted.some((m) => m.type === 'follow-stopped'));
       expect(posted.find((m) => m.type === 'follow-stopped')).toMatchObject({ reason: 'The file was moved or deleted.' });
+    });
+
+    it('follows a link by downloading only what follows the last kilobyte read', async () => {
+      let disk = '09:00 INFO one\n09:01 ERROR two\n';
+      const ranges: Array<string | null> = [];
+      vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+        const range = new Headers(init?.headers).get('range');
+        ranges.push(range);
+        const from = Number(/bytes=(\d+)-/.exec(range ?? '')?.[1] ?? 0);
+        return new Response(disk.slice(from), { status: range ? 206 : 200, headers: { 'content-type': 'text/plain' } });
+      });
+      const { posted, send } = await loadWorker();
+      send({ type: 'open', file: new File([disk], 'app.log'), source: { kind: 'url', url: 'https://logs.example/app.log' } });
+      await until(() => posted.some((m) => m.type === 'loaded'));
+      expect(posted.find((m) => m.type === 'loaded')).toMatchObject({ followable: true, pollMs: 3000 });
+      send({ type: 'view', id: 1, query: errorsOnly });
+      disk += '09:02 ERROR three\n';
+      send({ type: 'follow', on: true });
+      await until(() => posted.some((m) => m.type === 'appended'));
+      send({ type: 'follow', on: false });
+      expect(ranges).toEqual(['bytes=0-']);
+      expect(posted.find((m) => m.type === 'appended')).toMatchObject({ lines: 3, added: 1, matches: 2 });
+    });
+
+    it('stops following a link that starts answering 404', async () => {
+      vi.stubGlobal('fetch', async () => new Response('gone', { status: 404, statusText: 'Not Found' }));
+      const { posted, send } = await loadWorker();
+      send({ type: 'open', file: new File(['a\n'], 'app.log'), source: { kind: 'url', url: 'https://logs.example/app.log' } });
+      await until(() => posted.some((m) => m.type === 'loaded'));
+      send({ type: 'follow', on: true });
+      await until(() => posted.some((m) => m.type === 'follow-stopped'));
+      expect(posted.find((m) => m.type === 'follow-stopped')).toMatchObject({ reason: 'logs.example answered 404 Not Found: the file was not found.' });
+    });
+
+    it('stops following when the file is replaced with a .gz', async () => {
+      const { gzipSync } = await import('node:zlib');
+      const { posted, send } = await loadWorker();
+      const disk = growingFile('09:00 INFO one\n');
+      send({ type: 'open', file: disk.file(), source: { kind: 'handle', handle: disk.handle } });
+      await until(() => posted.some((m) => m.type === 'loaded'));
+      const gz = gzipSync('09:05 INFO packed\n');
+      (disk.handle as unknown as { getFile: () => Promise<File> }).getFile = async () => new File([gz], 'app.log', { lastModified: 99 });
+      send({ type: 'follow', on: true });
+      await until(() => posted.some((m) => m.type === 'follow-stopped'));
+      expect(posted.filter((m) => m.type === 'loaded').at(-1)).toMatchObject({ reload: true, followable: false });
+      expect(posted.find((m) => m.type === 'follow-stopped')).toMatchObject({ reason: expect.stringContaining("can't be followed") });
+    });
+
+    it('offers no live tail for a .gz link', async () => {
+      const { posted, send } = await loadWorker();
+      const { gzipSync } = await import('node:zlib');
+      send({ type: 'open', file: new File([gzipSync('a\n')], 'app.log.gz'), source: { kind: 'url', url: 'https://logs.example/app.log.gz' } });
+      await until(() => posted.some((m) => m.type === 'loaded'));
+      expect(posted.find((m) => m.type === 'loaded')).toMatchObject({ followable: false });
     });
 
     it('offers no live tail without a handle', async () => {
