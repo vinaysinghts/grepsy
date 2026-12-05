@@ -493,6 +493,29 @@ try {
   await page.click('#new-lines');
   await page.waitForSelector('.row:has-text("09:01:02 INFO later")');
   assert.equal(await page.isHidden('#new-lines'), true);
+  // Text selected while following stays selected: new lines wait behind the pill
+  // instead of scrolling it away, and it survives redraws and scrolling out and back.
+  const selected = await page.evaluate(() => {
+    const row = [...document.querySelectorAll('.row')].find((r) => r.textContent.includes('INFO start 198'));
+    const text = row.querySelector('.text');
+    const r = document.createRange();
+    r.setStart(text.firstChild, 9);
+    r.setEnd(text.lastChild, text.lastChild.length);
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(r);
+    return window.getSelection().toString();
+  });
+  assert.match(selected, /^INFO start 198$/);
+  await page.evaluate(() => window.__append('09:01:03 INFO while selected\n'));
+  await page.waitForSelector('#new-lines:not([hidden])');
+  assert.equal(await page.evaluate(() => window.getSelection().toString()), selected, 'kept after new lines');
+  await page.evaluate(() => (document.querySelector('#log').scrollTop = 0));
+  await page.waitForFunction(() => window.getSelection().toString() === '');
+  await page.evaluate(() => { const l = document.querySelector('#log'); l.scrollTop = l.scrollHeight; });
+  await page.waitForFunction((s) => window.getSelection().toString() === s, selected);
+  // Back at the end, it sticks again and shows the line that waited.
+  await page.waitForSelector('.row:has-text("while selected")');
+  assert.equal(await page.isHidden('#new-lines'), true);
   await page.click('#follow-toggle');
   assert.equal(await page.getAttribute('#follow-toggle', 'aria-pressed'), 'false');
 

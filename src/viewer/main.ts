@@ -14,6 +14,7 @@ import { fileNameFromUrl } from '../core/autoOpen';
 import { rememberRecent } from '../core/recent';
 import { VIEW_HEARTBEAT_MS, VIEW_KEY_PREFIX } from '../core/restore';
 import { NetworkFailure, fetchAsFile, hasAccess, setupAutoOpen } from './sources';
+import { SelectionKeeper } from './selection';
 import { setupTheme } from './theme';
 
 // First, so the page paints in the right theme.
@@ -103,6 +104,7 @@ function open(file: File, source?: TailSource, pasted = false): void {
   state.followable = false;
   state.source = pasted ? 'pasted' : !source ? 'none' : source.kind === 'handle' ? 'handle' : source.url.startsWith('file:') ? 'file' : 'web';
   state.note = '';
+  selection.clear();
   progress.textContent = `Reading ${file.name}…`;
   showLoading(`Opening ${file.name}`);
   fileName.textContent = file.name;
@@ -300,6 +302,8 @@ worker.onmessage = (e: MessageEvent<Response>) => {
         for (const key of [...state.cache.keys()]) if (key >= m.firstRow) state.cache.delete(key);
         state.requested = '';
         matchCount.textContent = state.query.text && !searchBox.classList.contains('invalid') ? `${m.matches.toLocaleString()} ${m.matches === 1 ? 'match' : 'matches'}` : '';
+        // Text is selected (to copy it, say): stop sticking to the end, so new lines don't scroll it away.
+        if (state.pinned && grew > 0 && selection.active) state.pinned = false;
         if (!state.pinned && grew > 0) {
           state.unseen += grew;
           drawNewLines();
@@ -359,6 +363,8 @@ function requestView(): void {
 }
 
 // ---- Rendering ------------------------------------------------------------
+
+const selection = new SelectionKeeper(rowsEl);
 
 let frame = 0;
 function render(): void {
@@ -421,7 +427,10 @@ function draw(): void {
     if (st && row.kind === 'line') el.style.height = `${(st[r + 1]! - st[r]!) * ROW_HEIGHT}px`;
     out.push(el);
   }
+  // Redrawing replaces the rows, which would drop a text selection in them: carry it over.
+  selection.capture();
   rowsEl.replaceChildren(...out);
+  selection.restore();
 
   if (missing) {
     // Fetch a screen above and below too, so small scrolls need no round trip.
@@ -464,6 +473,7 @@ const FLASH_MS = 900;
 
 function lineEl(row: Extract<Row, { kind: 'line' }>, index: number): HTMLElement {
   const div = document.createElement('div');
+  div.dataset.line = String(row.line);
   div.className =
     `row lv${row.level}` +
     (row.bookmarked ? ' bookmarked' : '') +

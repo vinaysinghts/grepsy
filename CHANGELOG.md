@@ -6,6 +6,7 @@ User-facing changes in each Chrome Web Store release. The GitHub Release for eac
 
 - **Follow local log files opened in a tab.** A `.log` file you open in Chrome (a `file://` tab that Grepsy takes over) can now be followed too. Grepsy re-reads only the end of the file while Follow is on.
 - **Follow links.** For a log opened from a web link, turn on **Follow** to download new lines every few seconds. Off by default. Grepsy asks the server for just the new bytes; if the server can't do that, it downloads the whole file and checks less often as the file gets bigger. A few failed checks in a row stop Follow and say why.
+- Selected text stays selected while Follow adds lines: the view stops scrolling to the end until you clear the selection or scroll back down, and new lines wait behind the "↓ N new lines" button. A selection also survives scrolling away and back.
 - Follow still pauses while the tab is in the background, and the status bar says how often it checks when that is less than every second.
 - The greyed-out Follow hint now names the reason: pasted text and .gz files can't be followed.
 - No new permissions.
