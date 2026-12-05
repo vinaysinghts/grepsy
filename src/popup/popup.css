@@ -39,3 +39,8 @@ html:has(body.popup) { height: auto; }
 .popup-rate { margin-left: auto; color: var(--muted); text-decoration: none; }
 .popup-rate:hover, .popup-rate:focus-visible { color: var(--text-strong); text-decoration: underline; }
 .popup-shortcut { margin-left: 8px; }
+/* Shown at the top until Chrome's "Allow access to file URLs" is on: without it nothing auto-opens. */
+.setup-callout { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 8px; background: var(--raised); font-size: 12px; }
+.setup-callout[hidden] { display: none; }
+.setup-callout p { margin: 0; }
+.setup-callout .tool-btn { height: 30px; }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { isReturnVisit, shouldAutoOpenWeb } from '../src/core/autoOpen';
-import { autoOpenView, autoOpenWanted, fileNameFromUrl, isLoadableSource, shouldAutoOpen } from '../src/core/autoOpen';
+import { autoOpenView, autoOpenWanted, setupBadge, fileNameFromUrl, isLoadableSource, shouldAutoOpen } from '../src/core/autoOpen';
 
 describe('shouldAutoOpen', () => {
   it.each([
@@ -90,5 +90,16 @@ describe('isReturnVisit', () => {
     expect(isReturnVisit('https://x.dev/a.log', 'https://x.dev/a.log')).toBe(true);
     expect(isReturnVisit('https://x.dev/b.log', 'https://x.dev/a.log')).toBe(false);
     expect(isReturnVisit('https://x.dev/a.log', undefined)).toBe(false);
+  });
+});
+
+describe('setupBadge', () => {
+  it('shows "!" while auto-open waits on file access', () => {
+    expect(setupBadge(true, false, 'Grepsy')).toEqual({ text: '!', title: 'Grepsy: one step left to open .log files' });
+  });
+
+  it('is clear once file access is on, or when the user turned auto-open off', () => {
+    expect(setupBadge(true, true, 'Grepsy')).toEqual({ text: '', title: 'Grepsy' });
+    expect(setupBadge(false, false, 'Grepsy')).toEqual({ text: '', title: 'Grepsy' });
   });
 });

@@ -114,7 +114,9 @@ async function openTab(tabId: number, offer: TabOffer): Promise<void> {
     granted: await chrome.permissions.contains({ origins: [origin] }),
   });
   if (step === 'file-toggle') {
-    $('tab-step').hidden = false;
+    // The same ask is already at the top of the popup when auto-open is on; don't show it twice.
+    if ($('file-access-step').hidden) $('tab-step').hidden = false;
+    else $('file-access-btn').focus();
     return;
   }
   if (step === 'open') return goToViewer(tabId, offer.url);
