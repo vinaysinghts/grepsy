@@ -11,6 +11,11 @@
     <div class="brand"><span class="logo" aria-hidden="true"></span>Grepsy</div>
     <button type="button" class="tool-btn icon" data-theme-toggle><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8"></circle><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"></path></svg></button>
   </header>
+  <section class="setup-callout" id="file-access-step" aria-labelledby="file-access-title" hidden>
+    <h2 class="popup-auto-title" id="file-access-title">One step to open .log files in Grepsy</h2>
+    <p>Chrome keeps local files off for extensions until you allow it. On Grepsy's settings page, turn on <b>Allow access to file URLs</b>.</p>
+    <button type="button" class="tool-btn primary" id="file-access-btn">Open Grepsy settings</button>
+  </section>
   <section class="this-tab" id="this-tab" hidden>
     <button type="button" class="tool-btn primary this-tab-btn" id="open-tab">Open this file in Grepsy</button>
     <p class="this-tab-name"><span id="tab-name"></span> <span class="muted" id="tab-from"></span></p>
@@ -36,10 +41,6 @@
         <p class="muted" id="auto-open-status">.log files you open in Chrome open in Grepsy.</p>
       </div>
       <button type="button" class="tool-btn" id="auto-open-btn">Turn on</button>
-    </div>
-    <div class="this-tab-step" id="file-access-step" hidden>
-      <p>On Grepsy's details page, turn on <b>Allow access to file URLs</b>. Then open Grepsy again and click Turn on.</p>
-      <button type="button" class="tool-btn" id="file-access-btn">Open extension settings</button>
     </div>
     <div class="this-tab-step" id="auto-open-web" hidden>
       <p>For <b>.log links on websites</b> too, let Grepsy check pages you open. Chrome asks once.</p>
