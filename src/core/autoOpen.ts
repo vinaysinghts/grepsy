@@ -102,3 +102,20 @@ export function autoOpenView(f: AutoOpenFacts): AutoOpenView {
 export function autoOpenWanted(saved: unknown): boolean {
   return saved !== false;
 }
+
+export interface SetupBadge {
+  /** Badge text on the toolbar icon; empty hides it. */
+  text: string;
+  /** Tooltip on the toolbar icon. */
+  title: string;
+}
+
+/**
+ * The toolbar icon's badge. While auto-open is wanted but Chrome's "Allow
+ * access to file URLs" is off, .log files silently open as plain text, so the
+ * icon shows a "!" that leads to the popup's setup step.
+ */
+export function setupBadge(wanted: boolean, fileAccess: boolean, name: string): SetupBadge {
+  if (wanted && !fileAccess) return { text: '!', title: `${name}: one step left to open .log files` };
+  return { text: '', title: name };
+}

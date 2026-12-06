@@ -79,6 +79,8 @@ export async function setupAutoOpen(): Promise<void> {
   });
   fileAccessBtn.addEventListener('click', () => {
     void chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` });
+    // The toolbar popup has done its job; the viewer's start screen stays.
+    if (document.body.classList.contains('popup')) window.close();
   });
   window.addEventListener('focus', () => void refresh());
   await refresh();

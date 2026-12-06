@@ -18,6 +18,8 @@ Developer Tools
 
 Grepsy opens log files with millions of lines and lets you find what matters in seconds, without leaving your browser and without uploading anything.
 
+ONE-TIME SETUP: To open .log files from your computer in Grepsy, Chrome needs your OK once. After installing, go to chrome://extensions, click Details under Grepsy, and turn on "Allow access to file URLs". Until then, the Grepsy icon shows a "!". Dropping or picking a file works without this step.
+
 Drop in a .log, .txt, .jsonl or .gz file, paste text, or open a URL. Then:
 
 • Search as you type, with match-case and regular expressions

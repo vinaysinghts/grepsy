@@ -1,4 +1,4 @@
-import { autoOpenWanted, isReturnVisit, shouldAutoOpen, shouldAutoOpenWeb } from '../core/autoOpen';
+import { autoOpenWanted, isReturnVisit, setupBadge, shouldAutoOpen, shouldAutoOpenWeb } from '../core/autoOpen';
 import { isPlainText, pendingToRun } from '../core/currentTab';
 import { viewerPath } from '../core/recent';
 import { VIEW_KEY_PREFIX, viewsToRestore } from '../core/restore';
@@ -56,6 +56,23 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
     });
   }
 });
+// A "!" on the toolbar icon while auto-open is waiting on Chrome's "Allow
+// access to file URLs" (off for every store install until the user flips it).
+// Flipping it reloads the extension, which runs this again; turning auto-open
+// off clears the badge through storage.onChanged.
+async function refreshBadge(): Promise<void> {
+  const { autoOpen } = await chrome.storage.local.get('autoOpen');
+  const fileAccess = await chrome.extension.isAllowedFileSchemeAccess();
+  const badge = setupBadge(autoOpenWanted(autoOpen), fileAccess, chrome.runtime.getManifest().short_name ?? 'Grepsy');
+  await chrome.action.setBadgeText({ text: badge.text });
+  await chrome.action.setTitle({ title: badge.title });
+  if (badge.text) await chrome.action.setBadgeBackgroundColor({ color: '#d97706' });
+}
+void refreshBadge();
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && 'autoOpen' in changes) void refreshBadge();
+});
+
 chrome.tabs.onRemoved.addListener((tabId) => void chrome.storage.session.remove(redirectKey(tabId)));
 
 // "Open this file in Grepsy" in the popup may first need the user to allow
