@@ -28,7 +28,7 @@ Drop in a .log, .txt, .jsonl or .gz file, paste text, or open a URL. Then:
 • Bookmark lines and jump between them with F2
 • Pretty-print JSON and XML found inside a log line
 • Word wrap for long lines
-• Live tail: turn on Follow to watch a growing log, like tail -f (off by default)
+• Live tail: turn on Follow to watch a growing log, like tail -f, for local files and links (off by default)
 • Light, dark, or follow your system theme
 • Viewing a plain text log in a tab? Click the Grepsy icon and open it right there
 • Local .log files open straight in Grepsy (turn off any time in the popup)
@@ -38,8 +38,6 @@ Drop in a .log, .txt, .jsonl or .gz file, paste text, or open a URL. Then:
 Built for speed: a 1 million line, 76 MB log is ready in under a second. Lines are parsed in a background worker and drawn with virtual scrolling, so the page stays responsive.
 
 Private by design: your files never leave your computer. No analytics, no accounts, no remote code. Nothing is asked at install beyond storage for your quick filters and a one-tab look when you click the Grepsy icon.
-
-Open source: https://github.com/vinaysinghts/grepsy
 
 ## Single purpose (for the review form)
 

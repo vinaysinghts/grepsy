@@ -3,10 +3,12 @@
 // log and exercises search, filter, context, gap expansion, bookmarks and
 // error navigation. Run with `npm run e2e` after `npm run build`.
 import assert from 'node:assert/strict';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { createServer } from 'node:http';
-import { readFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { chromium } from 'playwright';
 
 const dist = fileURLToPath(new URL('../../dist', import.meta.url));
@@ -226,12 +228,22 @@ try {
   assert.notEqual(await page.textContent('#file-name'), 'pasted.log');
 
   // ?src= loads a log by URL (used when a file:// log tab is redirected here).
+  let growing = Array.from({ length: 50 }, (_, i) => `10:00:${String(i).padStart(2, '0')} INFO served ${i}`).join('\n') + '\n';
+  const ranged = [];
   const server = createServer((req, res) => {
     // /private/ pretends to be a site that doesn't let extensions read it without host access.
     const cors = req.url.startsWith('/private/') ? {} : { 'access-control-allow-origin': '*' };
     if (req.url === '/missing.log') {
       res.writeHead(404, { 'content-type': 'text/plain', ...cors });
       res.end('not found');
+    } else if (req.url === '/live/grow.log') {
+      // A log that grows, served with range support like nginx.
+      const body = Buffer.from(growing);
+      const m = /^bytes=(\d+)-$/.exec(req.headers.range ?? '');
+      if (m) ranged.push(Number(m[1]));
+      const from = m ? Number(m[1]) : 0;
+      res.writeHead(m ? 206 : 200, { 'content-type': 'text/plain', 'accept-ranges': 'bytes', ...cors });
+      res.end(body.subarray(from));
     } else if (req.url === '/page.html') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...cors });
       res.end('<!doctype html><title>Logs</title>');
@@ -357,7 +369,6 @@ try {
     assert.match(await page.textContent('#progress'), expected);
     assert.equal(await page.isHidden('#viewer'), true);
   }
-  server.close();
 
   // Big gaps offer a few lines from either end instead of only "show all".
   const big = ['needle start', ...Array.from({ length: 198 }, (_, i) => `filler ${i}`), 'needle end'].join('\n');
@@ -428,7 +439,7 @@ try {
   assert.equal(await page.isHidden('#follow-hint'), true);
   await page.hover('#follow-toggle');
   assert.equal(await page.isVisible('#follow-hint'), true);
-  assert.match(await page.textContent('#follow-hint'), /home screen/);
+  assert.match(await page.textContent('#follow-hint'), /can read again/);
   await page.mouse.move(5, 5);
   assert.equal(await page.isHidden('#follow-hint'), true);
   // force: Playwright won't click an aria-disabled button, but people can.
@@ -482,8 +493,65 @@ try {
   await page.click('#new-lines');
   await page.waitForSelector('.row:has-text("09:01:02 INFO later")');
   assert.equal(await page.isHidden('#new-lines'), true);
+  // Text selected while following stays selected: new lines wait behind the pill
+  // instead of scrolling it away, and it survives redraws and scrolling out and back.
+  const selected = await page.evaluate(() => {
+    const row = [...document.querySelectorAll('.row')].find((r) => r.textContent.includes('INFO start 198'));
+    const text = row.querySelector('.text');
+    const r = document.createRange();
+    r.setStart(text.firstChild, 9);
+    r.setEnd(text.lastChild, text.lastChild.length);
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(r);
+    return window.getSelection().toString();
+  });
+  assert.match(selected, /^INFO start 198$/);
+  await page.evaluate(() => window.__append('09:01:03 INFO while selected\n'));
+  await page.waitForSelector('#new-lines:not([hidden])');
+  assert.equal(await page.evaluate(() => window.getSelection().toString()), selected, 'kept after new lines');
+  await page.evaluate(() => (document.querySelector('#log').scrollTop = 0));
+  await page.waitForFunction(() => window.getSelection().toString() === '');
+  await page.evaluate(() => { const l = document.querySelector('#log'); l.scrollTop = l.scrollHeight; });
+  await page.waitForFunction((s) => window.getSelection().toString() === s, selected);
+  // Back at the end, it sticks again and shows the line that waited.
+  await page.waitForSelector('.row:has-text("while selected")');
+  assert.equal(await page.isHidden('#new-lines'), true);
   await page.click('#follow-toggle');
   assert.equal(await page.getAttribute('#follow-toggle', 'aria-pressed'), 'false');
+
+  // A file:// tab sent to the viewer is local: Follow re-reads it, asking only for what follows the last line read.
+  const dir = mkdtempSync(join(tmpdir(), 'grepsy-'));
+  const localLog = join(dir, 'local.log');
+  writeFileSync(localLog, Array.from({ length: 30 }, (_, i) => `11:00:${String(i).padStart(2, '0')} INFO local ${i}`).join('\n') + '\n');
+  await page.goto(`chrome-extension://${id}/viewer.html?src=${encodeURIComponent(pathToFileURL(localLog).href)}`);
+  await page.waitForFunction(() => document.querySelector('#status')?.textContent.startsWith('30 rows'));
+  assert.equal(await page.getAttribute('#follow-toggle', 'aria-disabled'), 'false', 'a local file can be followed');
+  assert.match(await page.getAttribute('#follow-toggle', 'title'), /Re-read this file/);
+  await page.click('#follow-toggle');
+  await page.waitForFunction(() => /following$/.test(document.querySelector('#status').textContent));
+  appendFileSync(localLog, '11:01:00 ERROR local tail\n');
+  await page.waitForSelector('.row:has-text("local tail")');
+  assert.match(await page.textContent('#status'), /^31 rows/);
+  // Rotated to a shorter file: read again from the start.
+  writeFileSync(localLog, '12:00:00 INFO rotated\n');
+  await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('1 rows'));
+  assert.match(await page.textContent('#status'), /read again from the start/);
+  await page.click('#follow-toggle');
+
+  // A web link: Follow downloads only the new end every few seconds while on.
+  const growUrl = `http://127.0.0.1:${server.address().port}/live/grow.log`;
+  await page.goto(`chrome-extension://${id}/viewer.html?src=${encodeURIComponent(growUrl)}`);
+  await page.waitForFunction(() => document.querySelector('#status')?.textContent.startsWith('50 rows'));
+  assert.match(await page.getAttribute('#follow-toggle', 'title'), /every few seconds/);
+  await page.waitForTimeout(500);
+  assert.deepEqual(ranged, [], 'nothing is downloaded again until Follow is on');
+  await page.click('#follow-toggle');
+  await page.waitForFunction(() => /following, every 3 s/.test(document.querySelector('#status').textContent));
+  growing += '10:01:00 ERROR served late\n';
+  await page.waitForSelector('.row:has-text("served late")', { timeout: 8000 });
+  assert.ok(ranged.length >= 1 && ranged.every((n) => n > 0), `asked for ranges, got ${ranged}`);
+  await page.click('#follow-toggle');
+  server.close();
 
   // Auto-open is on by default (this test browser already allows file access,
   // so no setup step shows; that path is unit tested). It can be turned off.
